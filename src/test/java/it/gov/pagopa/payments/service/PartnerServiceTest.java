@@ -75,6 +75,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -1825,6 +1826,63 @@ class PartnerServiceTest {
       assertEquals(PaaErrorEnum.PAA_SEMANTICA, ex.getError());
       assertEquals(1, queueClientConfiguration().receiveMessages(10).stream().toList().size());
     }
+  }
+
+  @Test
+  void paSendRTBlobWriteEnabledTest() throws DatatypeConfigurationException, IOException {
+
+    // blobWriteEnabled = true -> copre il ramo "saving receipt on blob storage"
+    var pService =
+        spy(
+            new PartnerService(
+                queueSendInvisibilityTime,
+                List.of(),
+                List.of(),
+                factory,
+                gpdClient,
+                tableClientConfiguration(),
+                queueClientConfiguration(),
+                customizedModelMapper,
+                verticalServicesConfig,
+                restTemplate,
+                receiptBlobStore,
+                true));
+
+    // Test preconditions
+    PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222250");
+
+    when(factory.createPaSendRTRes()).thenReturn(factoryUtil.createPaSendRTRes());
+
+    when(gpdClient.sendPaymentOptionReceipt(anyString(), anyString(), any(PaymentOptionModel.class)))
+        .thenReturn(
+            MockUtil.readModelFromFile(
+                "gpd/receiptPaymentOption.json", PaymentOptionModelResponse.class));
+
+    try {
+      CloudStorageAccount cloudStorageAccount = CloudStorageAccount.parse(storageConnectionString);
+      CloudTableClient cloudTableClient = cloudStorageAccount.createCloudTableClient();
+      TableRequestOptions tableRequestOptions = new TableRequestOptions();
+      tableRequestOptions.setRetryPolicyFactory(RetryNoRetry.getInstance());
+      cloudTableClient.setDefaultRequestOptions(tableRequestOptions);
+      CloudTable table = cloudTableClient.getTableReference("receiptsTable");
+      table.createIfNotExists();
+      CloudQueueClient cloudQueueClient = cloudStorageAccount.createCloudQueueClient();
+      CloudQueue queue = cloudQueueClient.getQueueReference("testqueue");
+      queue.createIfNotExists();
+    } catch (Exception e) {
+      log.info("Error during table creation", e);
+    }
+    PaSendRTRes responseBody = pService.paSendRT(requestBody);
+
+    assertThat(responseBody.getOutcome()).isEqualTo(StOutcome.OK);
+    assertThat(responseBody.getFault()).isNull();
+
+    verify(receiptBlobStore, times(1)).upload(anyString(), anyString(), any(byte[].class));
+
+    ArgumentCaptor<byte[]> documentCaptor = ArgumentCaptor.forClass(byte[].class);
+    verify(receiptBlobStore).upload(anyString(), anyString(), documentCaptor.capture());
+    assertThat(documentCaptor.getValue()).isNotEmpty();
+
   }
 
   private TableClient tableClientConfiguration() {
