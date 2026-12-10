@@ -61,7 +61,7 @@ public class ReceiptBackfillRunner implements ApplicationRunner {
             applicationContext,
             () -> finalExitCode);
 
-    exit(finalExitCode != 0 ? finalExitCode : springExitCode);
+    exit(finalExitCode == 0 ? springExitCode : finalExitCode);
   }
 
   void exit(int code) {
