@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
@@ -44,7 +45,7 @@ public class BackfillAnomalyStore {
           "iuv", iuv,
           "reason", "Missing document and contentHash",
           "status", "INCONSISTENT",
-          "detectedAt", OffsetDateTime.now().toString());
+          "detectedAt", OffsetDateTime.now(ZoneOffset.UTC).toString());
 
       byte[] content = objectMapper
           .writeValueAsString(anomaly)

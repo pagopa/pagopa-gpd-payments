@@ -23,6 +23,7 @@ class ReceiptBackfillSeederIT {
 
   @Test
   void seedReceipts() {
+    //seeder.cleanupTestReceipts();
     seeder.seed();
   }
 }

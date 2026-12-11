@@ -140,6 +140,10 @@ public class ReceiptBackfillTestSeeder {
         SeedScenario scenario = getScenario(i, count);
 
         TableEntity entity = new TableEntity(cf, iuv);
+        entity.addProperty("debtor", "VNTMHL76M09H501D");
+        entity.addProperty("paymentDate", "2026-12-11T15:35:00");
+        entity.addProperty("status", "CREATED");
+
 
         byte[] document =
             xml.getBytes(StandardCharsets.UTF_8);
