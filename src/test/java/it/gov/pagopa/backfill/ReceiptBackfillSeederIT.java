@@ -21,9 +21,9 @@ class ReceiptBackfillSeederIT {
   @Autowired
   private ReceiptBackfillTestSeeder seeder;
 
-  @Test
+  //@Test
   void seedReceipts() {
     //seeder.cleanupTestReceipts();
-    seeder.seed();
+    //seeder.seed();
   }
 }
