@@ -7,6 +7,8 @@ import com.azure.data.tables.models.ListEntitiesOptions;
 import com.azure.data.tables.models.TableEntity;
 import com.azure.data.tables.models.TableEntityUpdateMode;
 import com.azure.data.tables.models.TableServiceException;
+import com.azure.storage.blob.models.BlobErrorCode;
+import com.azure.storage.blob.models.BlobStorageException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.gov.pagopa.backfill.model.BackfillCheckpoint;
@@ -98,26 +100,50 @@ public class ReceiptBackfillService {
 
     try {
 
-      receiptBlobStore.upload(
-          organizationFiscalCode,
-          iuv,
-          document);
+      boolean blobAlreadyExists = false;
 
-      byte[] storedDocument =
-          receiptBlobStore.download(
+      try {
+        receiptBlobStore.upload(
+            organizationFiscalCode,
+            iuv,
+            document);
+
+      } catch (BlobStorageException e) {
+
+        if (e.getStatusCode() == 409
+            && e.getErrorCode() == BlobErrorCode.BLOB_ALREADY_EXISTS) {
+
+          blobAlreadyExists = true;
+
+          log.warn(
+              "Receipt Blob already exists, verifying content. "
+              + "organizationFiscalCode={}, iuv={}",
               organizationFiscalCode,
               iuv);
 
-      String actualHash =
-          ReceiptPayloadReader.sha256Hex(storedDocument);
+        } else {
+          throw e;
+        }
+      }
 
-      if (!expectedHash.equals(actualHash)) {
-        log.error(
-            "Receipt Blob hash mismatch. organizationFiscalCode={}, iuv={}",
-            organizationFiscalCode,
-            iuv);
+      if (blobAlreadyExists) {
 
-        return MigrationResult.HASH_MISMATCH;
+        byte[] storedDocument =
+            receiptBlobStore.download(
+                organizationFiscalCode,
+                iuv);
+
+        String actualHash =
+            ReceiptPayloadReader.sha256Hex(storedDocument);
+
+        if (!expectedHash.equals(actualHash)) {
+          log.error(
+              "Receipt Blob hash mismatch. organizationFiscalCode={}, iuv={}",
+              organizationFiscalCode,
+              iuv);
+
+          return MigrationResult.HASH_MISMATCH;
+        }
       }
 
       entity.getProperties().remove(DOCUMENT_PROPERTY);
