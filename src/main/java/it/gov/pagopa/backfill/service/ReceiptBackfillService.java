@@ -114,6 +114,8 @@ public class ReceiptBackfillService {
 
     try {
 
+      boolean blobAlreadyExists = false;
+
       long uploadStart = System.nanoTime();
 
       try {
@@ -124,6 +126,8 @@ public class ReceiptBackfillService {
       } catch (BlobStorageException e) {
           if (e.getStatusCode() == 409
               && e.getErrorCode() == BlobErrorCode.BLOB_ALREADY_EXISTS) {
+
+            blobAlreadyExists = true;
 
             log.warn(
                 "Receipt Blob already exists, verifying content. "
@@ -138,30 +142,31 @@ public class ReceiptBackfillService {
         backfillMetrics.recordBlobUpload(
             System.nanoTime() - uploadStart);
       }
+      if (blobAlreadyExists) {
+        long downloadStart = System.nanoTime();
 
-      long downloadStart = System.nanoTime();
+        byte[] storedDocument;
 
-      byte[] storedDocument;
+        try {
+          storedDocument = receiptBlobStore.download(
+              organizationFiscalCode,
+              iuv);
+        } finally {
+          backfillMetrics.recordBlobDownload(
+              System.nanoTime() - downloadStart);
+        }
 
-      try {
-        storedDocument = receiptBlobStore.download(
-            organizationFiscalCode,
-            iuv);
-      } finally {
-        backfillMetrics.recordBlobDownload(
-            System.nanoTime() - downloadStart);
-      }
+        String actualHash =
+            ReceiptPayloadReader.sha256Hex(storedDocument);
 
-      String actualHash =
-          ReceiptPayloadReader.sha256Hex(storedDocument);
+        if (!expectedHash.equals(actualHash)) {
+          log.error(
+              "Receipt Blob hash mismatch. organizationFiscalCode={}, iuv={}",
+              organizationFiscalCode,
+              iuv);
 
-      if (!expectedHash.equals(actualHash)) {
-        log.error(
-            "Receipt Blob hash mismatch. organizationFiscalCode={}, iuv={}",
-            organizationFiscalCode,
-            iuv);
-
-        return MigrationResult.HASH_MISMATCH;
+          return MigrationResult.HASH_MISMATCH;
+        }
       }
 
       entity.getProperties().remove(DOCUMENT_PROPERTY);
@@ -176,7 +181,7 @@ public class ReceiptBackfillService {
         tableClient.updateEntityWithResponse(
             entity,
             TableEntityUpdateMode.REPLACE,
-            false,
+            true,
             null,
             null);
       } finally {
