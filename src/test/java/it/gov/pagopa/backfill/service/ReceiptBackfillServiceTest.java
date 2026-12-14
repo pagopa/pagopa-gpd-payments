@@ -40,6 +40,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import com.azure.storage.blob.models.BlobErrorCode;
+import com.azure.storage.blob.models.BlobStorageException;
 
 @ExtendWith(MockitoExtension.class)
 class ReceiptBackfillServiceTest {
@@ -80,9 +82,6 @@ class ReceiptBackfillServiceTest {
             .addProperty("document", DOCUMENT)
             .addProperty("status", "PAID");
 
-    when(receiptBlobStore.download(ORGANIZATION_CF, IUV))
-        .thenReturn(document);
-
     MigrationResult result =
         receiptBackfillService.migrateOne(entity);
 
@@ -91,13 +90,15 @@ class ReceiptBackfillServiceTest {
     verify(receiptBlobStore)
         .upload(ORGANIZATION_CF, IUV, document);
 
-    verify(receiptBlobStore)
-        .download(ORGANIZATION_CF, IUV);
+    verify(receiptBlobStore, never())
+        .download(anyString(), anyString());
 
     assertNull(entity.getProperty("document"));
+
     assertEquals(
         expectedHash,
         entity.getProperty("contentHash"));
+
     assertEquals(
         "PAID",
         entity.getProperty("status"));
@@ -149,7 +150,7 @@ class ReceiptBackfillServiceTest {
   }
 
   @Test
-  void shouldOverwriteExistingBlobAndMigrate() {
+  void shouldVerifyExistingBlobAndMigrate() {
 
     byte[] document =
         DOCUMENT.getBytes(StandardCharsets.UTF_8);
@@ -158,21 +159,27 @@ class ReceiptBackfillServiceTest {
         new TableEntity(ORGANIZATION_CF, IUV)
             .addProperty("document", DOCUMENT);
 
+    mockBlobAlreadyExists(ORGANIZATION_CF, IUV);
+
     when(receiptBlobStore.download(ORGANIZATION_CF, IUV))
         .thenReturn(document);
 
     MigrationResult result =
         receiptBackfillService.migrateOne(entity);
 
-    assertEquals(
-        MigrationResult.MIGRATED,
-        result);
+    assertEquals(MigrationResult.MIGRATED, result);
 
     verify(receiptBlobStore)
-        .upload(
-            ORGANIZATION_CF,
-            IUV,
-            document);
+        .upload(ORGANIZATION_CF, IUV, document);
+
+    verify(receiptBlobStore)
+        .download(ORGANIZATION_CF, IUV);
+
+    assertNull(entity.getProperty("document"));
+
+    assertEquals(
+        ReceiptPayloadReader.sha256Hex(document),
+        entity.getProperty("contentHash"));
 
     verify(tableClient)
         .updateEntityWithResponse(
@@ -196,6 +203,8 @@ class ReceiptBackfillServiceTest {
     TableEntity entity =
         new TableEntity(ORGANIZATION_CF, IUV)
             .addProperty("document", DOCUMENT);
+
+    mockBlobAlreadyExists(ORGANIZATION_CF, IUV);
 
     when(receiptBlobStore.download(ORGANIZATION_CF, IUV))
         .thenReturn(differentDocument);
@@ -268,9 +277,6 @@ class ReceiptBackfillServiceTest {
         new TableEntity(ORGANIZATION_CF, IUV)
             .addProperty("document", DOCUMENT);
 
-    when(receiptBlobStore.download(ORGANIZATION_CF, IUV))
-        .thenReturn(document);
-
     doThrow(new RuntimeException("Table update error"))
         .when(tableClient)
         .updateEntityWithResponse(
@@ -292,6 +298,9 @@ class ReceiptBackfillServiceTest {
             ORGANIZATION_CF,
             IUV,
             document);
+
+    verify(receiptBlobStore, never())
+        .download(anyString(), anyString());
   }
 
   @Test
@@ -343,16 +352,6 @@ class ReceiptBackfillServiceTest {
 
     when(page.getContinuationToken())
         .thenReturn(null);
-
-    when(receiptBlobStore.download(
-        organizationCf1,
-        "IUV001"))
-        .thenReturn(document1);
-
-    when(receiptBlobStore.download(
-        organizationCf2,
-        "IUV002"))
-        .thenReturn(document2);
 
     MigrationSummary summary =
         receiptBackfillService.migrateAll(false);
@@ -410,6 +409,10 @@ class ReceiptBackfillServiceTest {
     assertEquals(
         2,
         checkpoint.getMigrated());
+
+    verify(receiptBlobStore, never())
+        .download(anyString(), anyString());
+
   }
 
   @Test
@@ -540,16 +543,6 @@ class ReceiptBackfillServiceTest {
     when(page2.getContinuationToken())
         .thenReturn(null);
 
-    when(receiptBlobStore.download(
-        "CF001",
-        "IUV001"))
-        .thenReturn(document1);
-
-    when(receiptBlobStore.download(
-        "CF002",
-        "IUV002"))
-        .thenReturn(document2);
-
     MigrationSummary summary =
         receiptBackfillService.migrateAll(false);
 
@@ -600,6 +593,9 @@ class ReceiptBackfillServiceTest {
     assertEquals(
         BackfillStatus.COMPLETED,
         checkpoints.get(1).getStatus());
+
+    verify(receiptBlobStore, never())
+        .download(anyString(), anyString());
   }
 
   @Test
@@ -764,6 +760,8 @@ class ReceiptBackfillServiceTest {
 
     when(page.getValue())
         .thenReturn(List.of(entity));
+
+    mockBlobAlreadyExists("CF001", "IUV001");
 
     when(receiptBlobStore.download(
         "CF001",
@@ -982,10 +980,6 @@ class ReceiptBackfillServiceTest {
     // 3. Inconsistent receipt
     TableEntity inconsistent = new TableEntity(cf, "IUV003");
 
-    // Mock Blob upload/download
-    when(receiptBlobStore.download(cf, "IUV001"))
-        .thenReturn(documentBytes);
-
     // Mock Cosmos Table page
     PagedResponse<TableEntity> page = mock(PagedResponse.class);
 
@@ -1019,8 +1013,8 @@ class ReceiptBackfillServiceTest {
             eq("IUV001"),
             aryEq(documentBytes));
 
-    // THEN - Verify Blob download
-    verify(receiptBlobStore, times(1))
+    // THEN - Verify no Blob download after successful upload
+    verify(receiptBlobStore, never())
         .download(cf, "IUV001");
 
     // THEN - Verify Table update
@@ -1089,8 +1083,24 @@ class ReceiptBackfillServiceTest {
     verify(receiptBlobStore, times(1))
         .upload(anyString(), anyString(), any(byte[].class));
 
-    verify(receiptBlobStore, times(1))
+    verify(receiptBlobStore, never())
         .download(anyString(), anyString());
+  }
+
+  private void mockBlobAlreadyExists(String cf, String iuv) {
+
+    BlobStorageException exception =
+        mock(BlobStorageException.class);
+
+    when(exception.getStatusCode())
+        .thenReturn(409);
+
+    when(exception.getErrorCode())
+        .thenReturn(BlobErrorCode.BLOB_ALREADY_EXISTS);
+
+    doThrow(exception)
+        .when(receiptBlobStore)
+        .upload(eq(cf), eq(iuv), any(byte[].class));
   }
 
 }
