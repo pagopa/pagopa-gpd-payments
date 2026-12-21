@@ -27,6 +27,10 @@ public class BackfillMetricsReport {
   // Contatori della singola esecuzione
   private long executionScanned;
   private long executionMigrated;
+  private long executionAlreadyMigrated;
+  private long executionInconsistent;
+  private long executionHashMismatch;
+  private long executionFailed;
 
   // Prestazioni
   private double durationSeconds;

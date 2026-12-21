@@ -31,6 +31,9 @@ import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import it.gov.pagopa.payments.config.logging.LogContext;
+import org.slf4j.event.Level;
 
 @Slf4j
 @Service
@@ -189,7 +192,7 @@ public class ReceiptBackfillService {
             System.nanoTime() - tableUpdateStart);
       }
 
-      log.info(
+      log.debug(
           "Receipt migrated successfully. organizationFiscalCode={}, iuv={}",
           organizationFiscalCode,
           iuv);
@@ -303,11 +306,7 @@ public class ReceiptBackfillService {
 
       for (PagedResponse<TableEntity> page : pages) {
 
-        MigrationSummary pageSummary = processPage(page, dryRun, statsByCf);
-
-        summary.add(pageSummary);
-
-        executionSummary.add(pageSummary);
+        MigrationSummary pageSummary =  processPage(page, dryRun, statsByCf, executionSummary);
 
         String nextContinuationToken =
             page.getContinuationToken();
@@ -320,12 +319,12 @@ public class ReceiptBackfillService {
         BackfillCheckpoint checkpoint =
             new BackfillCheckpoint(
                 nextContinuationToken,
-                summary.getScanned(),
-                summary.getMigrated(),
-                summary.getAlreadyMigrated(),
-                summary.getInconsistent(),
-                summary.getHashMismatch(),
-                summary.getFailed(),
+                summary.getScanned() + pageSummary.getScanned(),
+                summary.getMigrated() + pageSummary.getMigrated(),
+                summary.getAlreadyMigrated() + pageSummary.getAlreadyMigrated(),
+                summary.getInconsistent() + pageSummary.getInconsistent(),
+                summary.getHashMismatch() + pageSummary.getHashMismatch(),
+                summary.getFailed() + pageSummary.getFailed(),
                 status,
                 OffsetDateTime.now());
 
@@ -333,12 +332,15 @@ public class ReceiptBackfillService {
             checkpoint,
             dryRun);
 
-        log.info(
-            "Receipt backfill page completed. "
-            + "continuationToken={}, status={}, summary={}",
-            nextContinuationToken,
-            status,
-            summary);
+        summary.add(pageSummary);
+
+        logProgressMetrics(
+            executionId,
+            dryRun,
+            status.name(),
+            summary,
+            executionSummary,
+            (System.nanoTime() - executionStart) / 1_000_000_000.0);
 
         processedPages++;
 
@@ -417,6 +419,99 @@ public class ReceiptBackfillService {
     }
   }
 
+  private void logProgressMetrics(
+      String executionId,
+      boolean dryRun,
+      String status,
+      MigrationSummary summary,
+      MigrationSummary executionSummary,
+      double durationSeconds) {
+
+    try {
+      BackfillMetricsReport report = buildMetricsReport(
+          executionId,
+          dryRun,
+          status,
+          summary,
+          executionSummary,
+          durationSeconds);
+
+      logBackfillMetrics(
+          report,
+          "Receipt backfill progress metrics");
+
+    } catch (Exception e) {
+      log.error(
+          "Failed to log backfill progress metrics. executionId={}",
+          executionId,
+          e);
+    }
+  }
+
+  private BackfillMetricsReport buildMetricsReport(
+      String executionId,
+      boolean dryRun,
+      String status,
+      MigrationSummary summary,
+      MigrationSummary executionSummary,
+      double durationSeconds) {
+
+    long scanned = summary != null
+        ? summary.getScanned() : 0;
+
+    long migrated = summary != null
+        ? summary.getMigrated() : 0;
+
+    long executionScanned = executionSummary.getScanned();
+    long executionMigrated = executionSummary.getMigrated();
+
+    double scanRate = durationSeconds > 0
+        ? executionScanned / durationSeconds : 0;
+
+    double migrationRate = durationSeconds > 0
+        ? executionMigrated / durationSeconds : 0;
+
+    Double estimatedProductionHours =
+        !dryRun && migrationRate > 0
+            ? 12_200_000.0 / migrationRate / 3600.0
+            : null;
+
+    return BackfillMetricsReport.builder()
+        .executionId(executionId)
+        .dryRun(dryRun)
+        .status(status)
+        .scanned(scanned)
+        .migrated(migrated)
+        .alreadyMigrated(summary != null
+            ? summary.getAlreadyMigrated() : 0)
+        .inconsistent(summary != null
+            ? summary.getInconsistent() : 0)
+        .hashMismatch(summary != null
+            ? summary.getHashMismatch() : 0)
+        .failed(summary != null
+            ? summary.getFailed() : 0)
+        .executionScanned(executionScanned)
+        .executionMigrated(executionMigrated)
+        .executionAlreadyMigrated(executionSummary.getAlreadyMigrated())
+        .executionInconsistent(executionSummary.getInconsistent())
+        .executionHashMismatch(executionSummary.getHashMismatch())
+        .executionFailed(executionSummary.getFailed())
+        .durationSeconds(durationSeconds)
+        .scanRate(scanRate)
+        .migrationRate(migrationRate)
+        .blobUploadAvgMs(
+            backfillMetrics.getAverageUploadMs())
+        .blobDownloadAvgMs(
+            backfillMetrics.getAverageDownloadMs())
+        .tableUpdateAvgMs(
+            backfillMetrics.getAverageTableUpdateMs())
+        .migrationAvgMs(
+            backfillMetrics.getAverageMigrationMs())
+        .estimatedProductionHours(
+            estimatedProductionHours)
+        .build();
+  }
+
 
   private void saveExecutionMetrics(
       String executionId,
@@ -426,71 +521,39 @@ public class ReceiptBackfillService {
       MigrationSummary executionSummary,
       double durationSeconds) {
 
+    BackfillMetricsReport report;
+
     try {
-      long scanned = summary != null
-          ? summary.getScanned() : 0;
-
-      long migrated = summary != null
-          ? summary.getMigrated() : 0;
-
-      long executionScanned = executionSummary.getScanned();
-      long executionMigrated = executionSummary.getMigrated();
-
-      double scanRate = durationSeconds > 0
-          ? executionScanned / durationSeconds : 0;
-
-      double migrationRate = durationSeconds > 0
-          ? executionMigrated / durationSeconds : 0;
-
-      Double estimatedProductionHours =
-          !dryRun && migrationRate > 0
-              ? 12_200_000.0 / migrationRate / 3600.0
-              : null;
-
-      BackfillMetricsReport report =
-          BackfillMetricsReport.builder()
-              .executionId(executionId)
-              .dryRun(dryRun)
-              .status(status)
-              .scanned(scanned)
-              .migrated(migrated)
-              .alreadyMigrated(summary != null
-                  ? summary.getAlreadyMigrated() : 0)
-              .inconsistent(summary != null
-                  ? summary.getInconsistent() : 0)
-              .hashMismatch(summary != null
-                  ? summary.getHashMismatch() : 0)
-              .failed(summary != null
-                  ? summary.getFailed() : 0)
-              .executionScanned(executionScanned)
-              .executionMigrated(executionMigrated)
-              .durationSeconds(durationSeconds)
-              .scanRate(scanRate)
-              .migrationRate(migrationRate)
-              .blobUploadAvgMs(
-                  backfillMetrics.getAverageUploadMs())
-              .blobDownloadAvgMs(
-                  backfillMetrics.getAverageDownloadMs())
-              .tableUpdateAvgMs(
-                  backfillMetrics.getAverageTableUpdateMs())
-              .migrationAvgMs(
-                  backfillMetrics.getAverageMigrationMs())
-              .estimatedProductionHours(
-                  estimatedProductionHours)
-              .build();
-
-      metricsStore.save(executionId, dryRun, report);
-
-      log.info(
-          "[BACKFILL METRICS] executionId={}, status={}, "
-          + "durationSeconds={}, executionScanned={}, "
-          + "executionMigrated={}, migrationRate={}",
+      report = buildMetricsReport(
           executionId,
+          dryRun,
           status,
-          durationSeconds,
-          executionScanned,
-          executionMigrated,
-          migrationRate);
+          summary,
+          executionSummary,
+          durationSeconds);
+
+    } catch (Exception e) {
+      log.error(
+          "Failed to build backfill metrics. executionId={}",
+          executionId,
+          e);
+      return;
+    }
+
+    try {
+      logBackfillMetrics(
+          report,
+          "Receipt backfill execution metrics");
+
+    } catch (Exception e) {
+      log.error(
+          "Failed to log backfill metrics. executionId={}",
+          executionId,
+          e);
+    }
+
+    try {
+      metricsStore.save(executionId, dryRun, report);
 
     } catch (Exception e) {
       log.error(
@@ -500,12 +563,57 @@ public class ReceiptBackfillService {
     }
   }
 
+  private void logBackfillMetrics(
+      BackfillMetricsReport report,
+      String message) {
+
+    ObjectNode fields = LogContext.event();
+
+    fields.put("backfill_execution_id", report.getExecutionId());
+    fields.put("backfill_dry_run", report.isDryRun());
+    fields.put("backfill_status", report.getStatus());
+
+    // Cumulative counters
+    fields.put("backfill_scanned", report.getScanned());
+    fields.put("backfill_migrated", report.getMigrated());
+    fields.put("backfill_already_migrated", report.getAlreadyMigrated());
+    fields.put("backfill_inconsistent", report.getInconsistent());
+    fields.put("backfill_hash_mismatch", report.getHashMismatch());
+    fields.put("backfill_failed", report.getFailed());
+
+    // Execution counters
+    fields.put("backfill_execution_scanned", report.getExecutionScanned());
+    fields.put("backfill_execution_migrated", report.getExecutionMigrated());
+    fields.put("backfill_execution_already_migrated", report.getExecutionAlreadyMigrated());
+    fields.put("backfill_execution_inconsistent", report.getExecutionInconsistent());
+    fields.put("backfill_execution_hash_mismatch", report.getExecutionHashMismatch());
+    fields.put("backfill_execution_failed", report.getExecutionFailed());
+    // Performance metrics
+    fields.put("backfill_duration_seconds", report.getDurationSeconds());
+    fields.put("backfill_scan_rate", report.getScanRate());
+    fields.put("backfill_migration_rate", report.getMigrationRate());
+
+    fields.put("backfill_blob_upload_avg_ms", report.getBlobUploadAvgMs());
+    fields.put("backfill_blob_download_avg_ms", report.getBlobDownloadAvgMs());
+    fields.put("backfill_table_update_avg_ms", report.getTableUpdateAvgMs());
+    fields.put("backfill_migration_avg_ms", report.getMigrationAvgMs());
+
+    // Production estimation
+    if (report.getEstimatedProductionHours() != null) {
+      fields.put(
+          "backfill_estimated_production_hours",
+          report.getEstimatedProductionHours());
+    }
+
+    LogContext.log(log, Level.INFO, message, fields);
+  }
 
 
   private MigrationSummary  processPage(
       PagedResponse<TableEntity> page,
       boolean dryRun,
-      Map<String, BackfillSizeStats> statsByCf) {
+      Map<String, BackfillSizeStats> statsByCf,
+      MigrationSummary executionSummary) {
 
     MigrationSummary pageSummary = new MigrationSummary();
 
@@ -513,6 +621,7 @@ public class ReceiptBackfillService {
 
     for (TableEntity entity : page.getValue()) {
       pageSummary.incrementScanned();
+      executionSummary.incrementScanned();
 
       if (dryRun) {
         BackfillSizeStats stats = statsByCf.computeIfAbsent(
@@ -524,6 +633,8 @@ public class ReceiptBackfillService {
 
       MigrationResult result =
           dryRun ? analyze(entity) : migrateOne(entity);
+
+      executionSummary.increment(result);
 
       if (result == MigrationResult.INCONSISTENT) {
         anomalyStore.saveInconsistent(

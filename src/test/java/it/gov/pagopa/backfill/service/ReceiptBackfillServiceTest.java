@@ -1,6 +1,7 @@
 package it.gov.pagopa.backfill.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -25,6 +26,7 @@ import com.azure.data.tables.models.ListEntitiesOptions;
 import com.azure.data.tables.models.TableEntity;
 import com.azure.data.tables.models.TableEntityUpdateMode;
 import it.gov.pagopa.backfill.model.BackfillCheckpoint;
+import it.gov.pagopa.backfill.model.BackfillMetricsReport;
 import it.gov.pagopa.backfill.model.BackfillStatus;
 import it.gov.pagopa.backfill.model.MigrationResult;
 import it.gov.pagopa.backfill.model.MigrationSummary;
@@ -42,6 +44,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobStorageException;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import com.fasterxml.jackson.databind.JsonNode;
+import it.gov.pagopa.payments.config.LogCapture;
+
 
 @ExtendWith(MockitoExtension.class)
 class ReceiptBackfillServiceTest {
@@ -727,6 +733,33 @@ class ReceiptBackfillServiceTest {
         .save(
             any(BackfillCheckpoint.class),
             eq(false));
+
+    // THEN - Verify execution metrics
+    ArgumentCaptor<BackfillMetricsReport> metricsCaptor =
+        ArgumentCaptor.forClass(BackfillMetricsReport.class);
+
+    verify(metricsStore, times(1))
+        .save(anyString(), eq(false), metricsCaptor.capture());
+
+    BackfillMetricsReport report = metricsCaptor.getValue();
+
+    assertNotNull(report.getExecutionId());
+    assertEquals("FAILED", report.getStatus());
+    assertFalse(report.isDryRun());
+
+    assertEquals(0, report.getScanned());
+    assertEquals(0, report.getMigrated());
+    assertEquals(0, report.getAlreadyMigrated());
+    assertEquals(0, report.getInconsistent());
+    assertEquals(0, report.getHashMismatch());
+    assertEquals(0, report.getFailed());
+
+    assertEquals(1, report.getExecutionScanned());
+    assertEquals(0, report.getExecutionMigrated());
+    assertEquals(0, report.getExecutionAlreadyMigrated());
+    assertEquals(0, report.getExecutionInconsistent());
+    assertEquals(0, report.getExecutionHashMismatch());
+    assertEquals(1, report.getExecutionFailed());
   }
 
   @Test
@@ -1085,6 +1118,255 @@ class ReceiptBackfillServiceTest {
 
     verify(receiptBlobStore, never())
         .download(anyString(), anyString());
+
+    // THEN - Verify execution metrics
+    ArgumentCaptor<BackfillMetricsReport> metricsCaptor =
+        ArgumentCaptor.forClass(BackfillMetricsReport.class);
+
+    verify(metricsStore, times(1))
+        .save(anyString(), eq(false), metricsCaptor.capture());
+
+    BackfillMetricsReport report = metricsCaptor.getValue();
+
+    assertNotNull(report.getExecutionId());
+    assertEquals("COMPLETED", report.getStatus());
+    assertFalse(report.isDryRun());
+
+
+    assertEquals(3, report.getScanned());
+    assertEquals(1, report.getMigrated());
+    assertEquals(1, report.getAlreadyMigrated());
+    assertEquals(1, report.getInconsistent());
+    assertEquals(0, report.getHashMismatch());
+    assertEquals(0, report.getFailed());
+
+
+    assertEquals(3, report.getExecutionScanned());
+    assertEquals(1, report.getExecutionMigrated());
+    assertEquals(1, report.getExecutionAlreadyMigrated());
+    assertEquals(1, report.getExecutionInconsistent());
+    assertEquals(0, report.getExecutionHashMismatch());
+    assertEquals(0, report.getExecutionFailed());
+  }
+
+  @Test
+  void shouldNotAdvanceCumulativeMetricsWhenCheckpointSaveFails() {
+
+    TableEntity entity =
+        new TableEntity("CF001", "IUV001")
+            .addProperty("document", DOCUMENT);
+
+    PagedIterable<TableEntity> pagedIterable =
+        mock(PagedIterable.class);
+
+    PagedResponse<TableEntity> page =
+        mock(PagedResponse.class);
+
+    when(checkpointStore.load(false))
+        .thenReturn(Optional.empty());
+
+    when(tableClient.listEntities(
+        any(ListEntitiesOptions.class),
+        isNull(),
+        isNull()))
+        .thenReturn(pagedIterable);
+
+    when(pagedIterable.iterableByPage())
+        .thenReturn(List.of(page));
+
+    when(page.getValue())
+        .thenReturn(List.of(entity));
+
+    when(page.getContinuationToken())
+        .thenReturn(null);
+
+    doThrow(new IllegalStateException("Checkpoint save failed"))
+        .when(checkpointStore)
+        .save(any(BackfillCheckpoint.class), eq(false));
+
+    // WHEN
+    assertThrows(
+        IllegalStateException.class,
+        () -> receiptBackfillService.migrateAll(false));
+
+    // THEN - Receipt successfully migrated
+    verify(receiptBlobStore)
+        .upload(
+            eq("CF001"),
+            eq("IUV001"),
+            any(byte[].class));
+
+    verify(tableClient)
+        .updateEntityWithResponse(
+            any(TableEntity.class),
+            eq(TableEntityUpdateMode.REPLACE),
+            eq(true),
+            isNull(),
+            isNull());
+
+    // THEN - Checkpoint save attempted
+    verify(checkpointStore, times(1))
+        .save(any(BackfillCheckpoint.class), eq(false));
+
+    // THEN - Verify metrics
+    ArgumentCaptor<BackfillMetricsReport> metricsCaptor =
+        ArgumentCaptor.forClass(BackfillMetricsReport.class);
+
+    verify(metricsStore, times(1))
+        .save(anyString(), eq(false), metricsCaptor.capture());
+
+    BackfillMetricsReport report = metricsCaptor.getValue();
+
+    assertNotNull(report.getExecutionId());
+    assertEquals("FAILED", report.getStatus());
+    assertFalse(report.isDryRun());
+
+    assertEquals(0, report.getScanned());
+    assertEquals(0, report.getMigrated());
+    assertEquals(0, report.getAlreadyMigrated());
+    assertEquals(0, report.getInconsistent());
+    assertEquals(0, report.getHashMismatch());
+    assertEquals(0, report.getFailed());
+
+    assertEquals(1, report.getExecutionScanned());
+    assertEquals(1, report.getExecutionMigrated());
+    assertEquals(0, report.getExecutionAlreadyMigrated());
+    assertEquals(0, report.getExecutionInconsistent());
+    assertEquals(0, report.getExecutionHashMismatch());
+    assertEquals(0, report.getExecutionFailed());
+  }
+
+  @Test
+  void shouldEmitStructuredBackfillMetricsAsJson() {
+
+    // GIVEN
+    TableEntity entity =
+        new TableEntity("CF001", "IUV001")
+            .addProperty("document", DOCUMENT);
+
+    PagedIterable<TableEntity> pagedIterable =
+        mock(PagedIterable.class);
+
+    PagedResponse<TableEntity> page =
+        mock(PagedResponse.class);
+
+    when(checkpointStore.load(false))
+        .thenReturn(Optional.empty());
+
+    when(tableClient.listEntities(
+        any(ListEntitiesOptions.class),
+        isNull(),
+        isNull()))
+        .thenReturn(pagedIterable);
+
+    when(pagedIterable.iterableByPage())
+        .thenReturn(List.of(page));
+
+    when(page.getValue())
+        .thenReturn(List.of(entity));
+
+    when(page.getContinuationToken())
+        .thenReturn(null);
+
+    try (LogCapture logs =
+        new LogCapture(ReceiptBackfillService.class)) {
+
+      // WHEN
+      receiptBackfillService.migrateAll(false);
+
+      // THEN - Find progress metrics
+      JsonNode progressEvent = logs.events().stream()
+          .filter(event ->
+              "Receipt backfill progress metrics"
+                  .equals(event.path("message").asText()))
+          .findFirst()
+          .orElseThrow();
+
+      // THEN - Find execution metrics
+      JsonNode executionEvent = logs.events().stream()
+          .filter(event ->
+              "Receipt backfill execution metrics"
+                  .equals(event.path("message").asText()))
+          .findFirst()
+          .orElseThrow();
+
+      // Verify exactly two structured metrics events
+      assertEquals(2L, logs.events().stream()
+          .filter(event -> event.has("backfill_execution_id"))
+          .count());
+
+      // Verify both events belong to the same execution
+      assertTrue(
+          executionEvent.path("backfill_execution_id").isTextual());
+
+      assertTrue(
+          !executionEvent.path("backfill_execution_id")
+              .asText().isBlank());
+
+      assertEquals(
+          progressEvent.path("backfill_execution_id"),
+          executionEvent.path("backfill_execution_id"));
+
+      // Verify both structured events
+      for (JsonNode event : List.of(progressEvent, executionEvent)) {
+
+        assertEquals(
+            "COMPLETED",
+            event.path("backfill_status").asText());
+
+        assertTrue(
+            event.path("backfill_dry_run").isBoolean());
+
+        assertEquals(
+            false,
+            event.path("backfill_dry_run").booleanValue());
+
+        // Cumulative counters
+        assertEquals(1, event.path("backfill_scanned").longValue());
+        assertEquals(1, event.path("backfill_migrated").longValue());
+
+        // Execution counters
+        assertEquals(1, event.path("backfill_execution_scanned").longValue());
+        assertEquals(1, event.path("backfill_execution_migrated").longValue());
+        assertEquals(0, event.path("backfill_execution_failed").longValue());
+
+        // Verify JSON integer types
+        for (String field : List.of(
+            "backfill_scanned",
+            "backfill_migrated",
+            "backfill_already_migrated",
+            "backfill_inconsistent",
+            "backfill_hash_mismatch",
+            "backfill_failed",
+            "backfill_execution_scanned",
+            "backfill_execution_migrated",
+            "backfill_execution_already_migrated",
+            "backfill_execution_inconsistent",
+            "backfill_execution_hash_mismatch",
+            "backfill_execution_failed")) {
+
+          assertTrue(
+              event.path(field).isIntegralNumber(),
+              field + " must be a JSON integer");
+        }
+
+        // Verify JSON performance metric types
+        for (String field : List.of(
+            "backfill_duration_seconds",
+            "backfill_scan_rate",
+            "backfill_migration_rate",
+            "backfill_blob_upload_avg_ms",
+            "backfill_blob_download_avg_ms",
+            "backfill_table_update_avg_ms",
+            "backfill_migration_avg_ms",
+            "backfill_estimated_production_hours")) {
+
+          assertTrue(
+              event.path(field).isNumber(),
+              field + " must be a JSON number");
+        }
+      }
+    }
   }
 
   private void mockBlobAlreadyExists(String cf, String iuv) {
