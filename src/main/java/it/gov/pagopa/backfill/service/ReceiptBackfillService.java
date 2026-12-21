@@ -38,6 +38,9 @@ import org.slf4j.event.Level;
 @Slf4j
 @Service
 public class ReceiptBackfillService {
+  private static final String RECEIPT_LOG_CONTEXT =
+      "organizationFiscalCode={}, iuv={}";
+
 
   private static final String DOCUMENT_PROPERTY = "document";
   private static final String CONTENT_HASH_PROPERTY = "contentHash";
@@ -82,15 +85,12 @@ public class ReceiptBackfillService {
     String organizationFiscalCode = entity.getPartitionKey();
     String iuv = entity.getRowKey();
 
-    Object documentProperty =
-        entity.getProperty(DOCUMENT_PROPERTY);
-
-    Object contentHashProperty =
-        entity.getProperty(CONTENT_HASH_PROPERTY);
+    Object documentProperty = entity.getProperty(DOCUMENT_PROPERTY);
+    Object contentHashProperty = entity.getProperty(CONTENT_HASH_PROPERTY);
 
     if (documentProperty == null && contentHashProperty != null) {
       log.debug(
-          "Receipt already migrated. organizationFiscalCode={}, iuv={}",
+          "Receipt already migrated. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv);
 
@@ -100,7 +100,7 @@ public class ReceiptBackfillService {
     if (documentProperty == null) {
       log.error(
           "Inconsistent receipt. Missing document and contentHash. "
-              + "organizationFiscalCode={}, iuv={}",
+          + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv);
 
@@ -108,92 +108,28 @@ public class ReceiptBackfillService {
     }
 
     byte[] document =
-        documentProperty
-            .toString()
-            .getBytes(StandardCharsets.UTF_8);
+        documentProperty.toString().getBytes(StandardCharsets.UTF_8);
 
-    String expectedHash =
-        ReceiptPayloadReader.sha256Hex(document);
+    String expectedHash = ReceiptPayloadReader.sha256Hex(document);
 
     try {
 
-      boolean blobAlreadyExists = false;
+      boolean blobAlreadyExists =
+          uploadReceiptBlob(organizationFiscalCode, iuv, document);
 
-      long uploadStart = System.nanoTime();
+      if (blobAlreadyExists
+          && !verifyExistingBlob(organizationFiscalCode, iuv, expectedHash)) {
 
-      try {
-        receiptBlobStore.upload(
-            organizationFiscalCode,
-            iuv,
-            document);
-      } catch (BlobStorageException e) {
-          if (e.getStatusCode() == 409
-              && e.getErrorCode() == BlobErrorCode.BLOB_ALREADY_EXISTS) {
-
-            blobAlreadyExists = true;
-
-            log.warn(
-                "Receipt Blob already exists, verifying content. "
-                + "organizationFiscalCode={}, iuv={}",
-                organizationFiscalCode,
-                iuv);
-
-          } else {
-            throw e;
-          }
-      } finally {
-        backfillMetrics.recordBlobUpload(
-            System.nanoTime() - uploadStart);
-      }
-      if (blobAlreadyExists) {
-        long downloadStart = System.nanoTime();
-
-        byte[] storedDocument;
-
-        try {
-          storedDocument = receiptBlobStore.download(
-              organizationFiscalCode,
-              iuv);
-        } finally {
-          backfillMetrics.recordBlobDownload(
-              System.nanoTime() - downloadStart);
-        }
-
-        String actualHash =
-            ReceiptPayloadReader.sha256Hex(storedDocument);
-
-        if (!expectedHash.equals(actualHash)) {
-          log.error(
-              "Receipt Blob hash mismatch. organizationFiscalCode={}, iuv={}",
-              organizationFiscalCode,
-              iuv);
-
-          return MigrationResult.HASH_MISMATCH;
-        }
+        return MigrationResult.HASH_MISMATCH;
       }
 
       entity.getProperties().remove(DOCUMENT_PROPERTY);
+      entity.addProperty(CONTENT_HASH_PROPERTY, expectedHash);
 
-      entity.addProperty(
-          CONTENT_HASH_PROPERTY,
-          expectedHash);
-
-      long tableUpdateStart = System.nanoTime();
-
-      try {
-        tableClient.updateEntityWithResponse(
-            entity,
-            TableEntityUpdateMode.REPLACE,
-            true,
-            null,
-            null);
-      } finally {
-        backfillMetrics.recordTableUpdate(
-            System.nanoTime() - tableUpdateStart);
-      }
+      updateReceiptEntity(entity);
 
       log.debug(
-          "Receipt migrated successfully. organizationFiscalCode={}, iuv={}",
+          "Receipt migrated successfully. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv);
 
@@ -206,7 +142,7 @@ public class ReceiptBackfillService {
 
         log.warn(
             "Receipt changed during migration, will be retried. "
-                + "organizationFiscalCode={}, iuv={}",
+            + RECEIPT_LOG_CONTEXT,
             organizationFiscalCode,
             iuv);
 
@@ -214,7 +150,7 @@ public class ReceiptBackfillService {
       }
 
       log.error(
-          "Table error migrating receipt. organizationFiscalCode={}, iuv={}",
+          "Table error migrating receipt. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv,
           e);
@@ -224,18 +160,115 @@ public class ReceiptBackfillService {
     } catch (Exception e) {
 
       log.error(
-          "Error migrating receipt. organizationFiscalCode={}, iuv={}",
+          "Error migrating receipt. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv,
           e);
 
       return MigrationResult.RETRYABLE_ERROR;
+
     } finally {
 
       backfillMetrics.recordMigrationDuration(
           System.nanoTime() - migrationStart);
     }
   }
+
+  private boolean uploadReceiptBlob(
+      String organizationFiscalCode,
+      String iuv,
+      byte[] document) {
+
+    long uploadStart = System.nanoTime();
+
+    try {
+
+      receiptBlobStore.upload(
+          organizationFiscalCode,
+          iuv,
+          document);
+
+      return false;
+
+    } catch (BlobStorageException e) {
+
+      if (e.getStatusCode() == 409
+          && e.getErrorCode() == BlobErrorCode.BLOB_ALREADY_EXISTS) {
+
+        log.warn(
+            "Receipt Blob already exists, verifying content. "
+            + RECEIPT_LOG_CONTEXT,
+            organizationFiscalCode,
+            iuv);
+
+        return true;
+      }
+
+      throw e;
+
+    } finally {
+
+      backfillMetrics.recordBlobUpload(
+          System.nanoTime() - uploadStart);
+    }
+  }
+  private boolean verifyExistingBlob(
+      String organizationFiscalCode,
+      String iuv,
+      String expectedHash) {
+
+    long downloadStart = System.nanoTime();
+
+    byte[] storedDocument;
+
+    try {
+
+      storedDocument = receiptBlobStore.download(
+          organizationFiscalCode,
+          iuv);
+
+    } finally {
+
+      backfillMetrics.recordBlobDownload(
+          System.nanoTime() - downloadStart);
+    }
+
+    String actualHash =
+        ReceiptPayloadReader.sha256Hex(storedDocument);
+
+    if (!expectedHash.equals(actualHash)) {
+
+      log.error(
+          "Receipt Blob hash mismatch. " + RECEIPT_LOG_CONTEXT,
+          organizationFiscalCode,
+          iuv);
+
+      return false;
+    }
+
+    return true;
+  }
+  private void updateReceiptEntity(TableEntity entity) {
+
+    long tableUpdateStart = System.nanoTime();
+
+    try {
+
+      tableClient.updateEntityWithResponse(
+          entity,
+          TableEntityUpdateMode.REPLACE,
+          true,
+          null,
+          null);
+
+    } finally {
+
+      backfillMetrics.recordTableUpdate(
+          System.nanoTime() - tableUpdateStart);
+    }
+  }
+
+
 
   public MigrationSummary migrateAll(boolean dryRun) {
 
@@ -306,7 +339,7 @@ public class ReceiptBackfillService {
 
       for (PagedResponse<TableEntity> page : pages) {
 
-        MigrationSummary pageSummary =  processPage(page, dryRun, statsByCf, executionSummary);
+        MigrationSummary pageSummary = processPage(page, dryRun, statsByCf, executionSummary);
 
         String nextContinuationToken =
             page.getContinuationToken();
@@ -609,7 +642,7 @@ public class ReceiptBackfillService {
   }
 
 
-  private MigrationSummary  processPage(
+  private MigrationSummary processPage(
       PagedResponse<TableEntity> page,
       boolean dryRun,
       Map<String, BackfillSizeStats> statsByCf,
@@ -644,7 +677,7 @@ public class ReceiptBackfillService {
 
         log.warn(
             "Inconsistent receipt persisted. "
-                + "organizationFiscalCode={}, iuv={}",
+                + RECEIPT_LOG_CONTEXT,
             entity.getPartitionKey(),
             entity.getRowKey());
       }
