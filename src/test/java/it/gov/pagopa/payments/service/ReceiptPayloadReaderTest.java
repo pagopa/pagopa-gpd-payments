@@ -92,9 +92,8 @@ class ReceiptPayloadReaderTest {
   void missingBlobIsPropagatedWithoutLegacyFallback() {
     when(blobStore.download(CF, IUV))
         .thenThrow(new ReceiptBlobNotFoundException(CF, IUV, new RuntimeException()));
-
-    // anche se l'entity avesse ancora il document, con contentHash il blob è la fonte
-    assertThatThrownBy(() -> reader.readDocument(entity(CONTENT, "abc")))
+    ReceiptEntity receipt = entity(CONTENT, "abc");
+    assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptBlobNotFoundException.class);
   }
 
