@@ -359,7 +359,7 @@ public class ReceiptBackfillService {
                 summary.getHashMismatch() + pageSummary.getHashMismatch(),
                 summary.getFailed() + pageSummary.getFailed(),
                 status,
-                OffsetDateTime.now());
+                OffsetDateTime.now(ZoneOffset.UTC));
 
         checkpointStore.save(
             checkpoint,
