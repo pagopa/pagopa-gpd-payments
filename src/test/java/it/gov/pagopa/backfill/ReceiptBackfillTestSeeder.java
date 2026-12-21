@@ -18,6 +18,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 
 @Slf4j
@@ -196,7 +197,7 @@ public class ReceiptBackfillTestSeeder {
 
           if (delayMs > 0) {
             try {
-              Thread.sleep(delayMs);
+              TimeUnit.MILLISECONDS.sleep(delayMs);
             } catch (InterruptedException e) {
               Thread.currentThread().interrupt();
               throw new IllegalStateException(

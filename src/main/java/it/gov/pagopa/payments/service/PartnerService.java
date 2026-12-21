@@ -104,7 +104,7 @@ public class PartnerService {
 
   private final ReceiptBlobStore receiptBlobStore;
 
-  private final Boolean blobWriteEnabled;
+  private final boolean blobWriteEnabled;
 
 
   public PartnerService(

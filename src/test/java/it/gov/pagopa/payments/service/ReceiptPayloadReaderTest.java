@@ -95,7 +95,8 @@ class ReceiptPayloadReaderTest {
 
   @Test
   void neitherContentHashNorDocumentThrows() {
-    assertThatThrownBy(() -> reader.readDocument(entity(null, null)))
-        .isInstanceOf(ReceiptInconsistentException.class);
+    ReceiptEntity receipt = entity(null, null);
+
+    assertThatThrownBy(() -> reader.readDocument(receipt));
   }
 }

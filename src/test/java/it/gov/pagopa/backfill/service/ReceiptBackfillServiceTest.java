@@ -973,6 +973,9 @@ class ReceiptBackfillServiceTest {
 
     BackfillCheckpoint checkpoint = checkpointCaptor.getValue();
 
+    assertMixedPageCheckpoint(checkpoint);
+
+
     assertEquals(3, checkpoint.getScanned());
     assertEquals(1, checkpoint.getMigrated());
     assertEquals(1, checkpoint.getAlreadyMigrated());
@@ -1083,12 +1086,7 @@ class ReceiptBackfillServiceTest {
         .saveInconsistent(cf, "IUV003", false);
 
     // THEN - Verify summary
-    assertEquals(3, summary.getScanned());
-    assertEquals(1, summary.getMigrated());
-    assertEquals(1, summary.getAlreadyMigrated());
-    assertEquals(1, summary.getInconsistent());
-    assertEquals(0, summary.getHashMismatch());
-    assertEquals(0, summary.getFailed());
+    assertMixedPageSummary(summary);
 
     // THEN - Verify checkpoint saved exactly once
     ArgumentCaptor<BackfillCheckpoint> checkpointCaptor =
@@ -1099,18 +1097,7 @@ class ReceiptBackfillServiceTest {
 
     BackfillCheckpoint checkpoint = checkpointCaptor.getValue();
 
-    assertEquals(3, checkpoint.getScanned());
-    assertEquals(1, checkpoint.getMigrated());
-    assertEquals(1, checkpoint.getAlreadyMigrated());
-    assertEquals(1, checkpoint.getInconsistent());
-    assertEquals(0, checkpoint.getHashMismatch());
-    assertEquals(0, checkpoint.getFailed());
-
-    assertEquals(
-        BackfillStatus.COMPLETED,
-        checkpoint.getStatus());
-
-    assertNull(checkpoint.getContinuationToken());
+    assertMixedPageCheckpoint(checkpoint);
 
     // No upload for already migrated or inconsistent receipts
     verify(receiptBlobStore, times(1))
@@ -1128,11 +1115,36 @@ class ReceiptBackfillServiceTest {
 
     BackfillMetricsReport report = metricsCaptor.getValue();
 
+    assertMixedPageMetrics(report);
+  }
+
+  private void assertMixedPageSummary(MigrationSummary summary) {
+    assertEquals(3, summary.getScanned());
+    assertEquals(1, summary.getMigrated());
+    assertEquals(1, summary.getAlreadyMigrated());
+    assertEquals(1, summary.getInconsistent());
+    assertEquals(0, summary.getHashMismatch());
+    assertEquals(0, summary.getFailed());
+  }
+
+  private void assertMixedPageCheckpoint(BackfillCheckpoint checkpoint) {
+    assertEquals(3, checkpoint.getScanned());
+    assertEquals(1, checkpoint.getMigrated());
+    assertEquals(1, checkpoint.getAlreadyMigrated());
+    assertEquals(1, checkpoint.getInconsistent());
+    assertEquals(0, checkpoint.getHashMismatch());
+    assertEquals(0, checkpoint.getFailed());
+
+    assertEquals(BackfillStatus.COMPLETED, checkpoint.getStatus());
+    assertNull(checkpoint.getContinuationToken());
+  }
+
+  private void assertMixedPageMetrics(BackfillMetricsReport report) {
     assertNotNull(report.getExecutionId());
     assertEquals("COMPLETED", report.getStatus());
     assertFalse(report.isDryRun());
 
-
+    // Cumulative counters
     assertEquals(3, report.getScanned());
     assertEquals(1, report.getMigrated());
     assertEquals(1, report.getAlreadyMigrated());
@@ -1140,7 +1152,7 @@ class ReceiptBackfillServiceTest {
     assertEquals(0, report.getHashMismatch());
     assertEquals(0, report.getFailed());
 
-
+    // Execution counters
     assertEquals(3, report.getExecutionScanned());
     assertEquals(1, report.getExecutionMigrated());
     assertEquals(1, report.getExecutionAlreadyMigrated());
