@@ -39,13 +39,15 @@ class ReceiptPayloadReaderTest {
 
   @Test
   void legacyEntityReturnsDocumentWithoutTouchingBlob() {
-    assertThat(reader.readDocument(entity(CONTENT, null))).isEqualTo(CONTENT);
+    ReceiptEntity receipt = entity(CONTENT, null);
+    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
     verifyNoInteractions(blobStore);
   }
 
   @Test
   void blankContentHashIsTreatedAsLegacy() {
-    assertThat(reader.readDocument(entity(CONTENT, " "))).isEqualTo(CONTENT);
+    ReceiptEntity receipt = entity(CONTENT, " ");
+    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
     verifyNoInteractions(blobStore);
   }
 
@@ -55,7 +57,8 @@ class ReceiptPayloadReaderTest {
     when(blobStore.download(CF, IUV)).thenReturn(data);
 
     String hash = ReceiptPayloadReader.sha256Hex(data);
-    assertThat(reader.readDocument(entity(null, hash))).isEqualTo(CONTENT);
+    ReceiptEntity receipt = entity(null, hash);
+    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
   }
 
   @Test
@@ -64,14 +67,16 @@ class ReceiptPayloadReaderTest {
     when(blobStore.download(CF, IUV)).thenReturn(data);
 
     String hash = ReceiptPayloadReader.sha256Hex(data).toUpperCase();
-    assertThat(reader.readDocument(entity(null, hash))).isEqualTo(CONTENT);
+    ReceiptEntity receipt = entity(null, hash);
+    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
   }
 
   @Test
   void hashMismatchThrows() {
     when(blobStore.download(CF, IUV)).thenReturn(CONTENT.getBytes(StandardCharsets.UTF_8));
 
-    assertThatThrownBy(() -> reader.readDocument(entity(null, "deadbeef")))
+    ReceiptEntity receipt = entity(null, "deadbeef");
+    assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptHashMismatchException.class);
   }
 
@@ -79,8 +84,8 @@ class ReceiptPayloadReaderTest {
   void hashMismatchIsIgnoredWhenVerificationDisabled() {
     reader = new ReceiptPayloadReader(blobStore, false, new SimpleMeterRegistry());
     when(blobStore.download(CF, IUV)).thenReturn(CONTENT.getBytes(StandardCharsets.UTF_8));
-
-    assertThat(reader.readDocument(entity(null, "deadbeef"))).isEqualTo(CONTENT);
+    ReceiptEntity receipt = entity(null, "deadbeef");
+    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
   }
 
   @Test
