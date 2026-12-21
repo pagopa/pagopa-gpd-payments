@@ -119,7 +119,7 @@ public class PartnerService {
       VerticalServicesConfig verticalServicesConfig,
       RestTemplate restTemplate,
       ReceiptBlobStore receiptBlobStore,
-      @Value(value = "${receipts.blob.write-enabled:false}") Boolean blobWriteEnabled) {
+      @Value(value = "${receipts.blob.write-enabled:false}") boolean blobWriteEnabled) {
     this.queueSendInvisibilityTime = queueSendInvisibilityTime;
     this.factory = factory;
     this.gpdClient = gpdClient;
