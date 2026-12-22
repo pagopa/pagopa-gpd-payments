@@ -12,7 +12,7 @@ public class ReceiptBlobConfig {
 
   @Bean("receiptsContainer")
   public BlobContainerClient receiptsContainer(
-      @Value("${receipts.blob.connect-str}") String connectionStr,
+      @Value("${receipts.blob.connection-string}") String connectionStr,
       @Value("${receipts.blob.container}") String containerName) {
     BlobServiceClient service =
         new BlobServiceClientBuilder().connectionString(connectionStr).buildClient();
