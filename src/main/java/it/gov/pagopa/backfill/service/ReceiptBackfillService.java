@@ -38,10 +38,11 @@ import org.slf4j.event.Level;
 @Slf4j
 @Service
 public class ReceiptBackfillService {
+
+
+
   private static final String RECEIPT_LOG_CONTEXT =
       "organizationFiscalCode={}, iuv={}";
-
-
   private static final String DOCUMENT_PROPERTY = "document";
   private static final String CONTENT_HASH_PROPERTY = "contentHash";
 
@@ -292,6 +293,8 @@ public class ReceiptBackfillService {
       Optional<BackfillCheckpoint> existingCheckpoint =
           checkpointStore.load(dryRun);
 
+      validateDryRunCheckpoint(dryRun, existingCheckpoint.orElse(null));
+
       if (existingCheckpoint.isPresent()
           && existingCheckpoint.get().getStatus()
              == BackfillStatus.COMPLETED) {
@@ -335,7 +338,13 @@ public class ReceiptBackfillService {
               ? entities.iterableByPage()
               : entities.iterableByPage(continuationToken);
 
-      Map<String, BackfillSizeStats> statsByCf = new LinkedHashMap<>();
+      Map<String, BackfillSizeStats> statsByCf =
+          dryRun
+              ? existingCheckpoint
+              .map(BackfillCheckpoint::getStatsByCf)
+              .map(this::copySizeStats)
+              .orElseGet(LinkedHashMap::new)
+              : new LinkedHashMap<>();
 
       int processedPages = 0;
 
@@ -352,16 +361,18 @@ public class ReceiptBackfillService {
                 : BackfillStatus.IN_PROGRESS;
 
         BackfillCheckpoint checkpoint =
-            new BackfillCheckpoint(
-                nextContinuationToken,
-                summary.getScanned() + pageSummary.getScanned(),
-                summary.getMigrated() + pageSummary.getMigrated(),
-                summary.getAlreadyMigrated() + pageSummary.getAlreadyMigrated(),
-                summary.getInconsistent() + pageSummary.getInconsistent(),
-                summary.getHashMismatch() + pageSummary.getHashMismatch(),
-                summary.getFailed() + pageSummary.getFailed(),
-                status,
-                OffsetDateTime.now(ZoneOffset.UTC));
+            BackfillCheckpoint.builder()
+                .continuationToken(nextContinuationToken)
+                .scanned(summary.getScanned() + pageSummary.getScanned())
+                .migrated(summary.getMigrated() + pageSummary.getMigrated())
+                .alreadyMigrated(summary.getAlreadyMigrated() + pageSummary.getAlreadyMigrated())
+                .inconsistent(summary.getInconsistent() + pageSummary.getInconsistent())
+                .hashMismatch(summary.getHashMismatch() + pageSummary.getHashMismatch())
+                .failed(summary.getFailed() + pageSummary.getFailed())
+                .status(status)
+                .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+                .statsByCf(dryRun ? copySizeStats(statsByCf) : null)
+                .build();
 
         checkpointStore.save(
             checkpoint,
@@ -679,7 +690,7 @@ public class ReceiptBackfillService {
 
         log.warn(
             "Inconsistent receipt persisted. "
-                + RECEIPT_LOG_CONTEXT,
+            + RECEIPT_LOG_CONTEXT,
             entity.getPartitionKey(),
             entity.getRowKey());
       }
@@ -784,5 +795,27 @@ public class ReceiptBackfillService {
     long projectedSize = estimateEntitySize(projected);
 
     stats.add(currentSize, projectedSize, document.length, true);
+  }
+
+  private Map<String, BackfillSizeStats> copySizeStats(Map<String, BackfillSizeStats> source) {
+    Map<String, BackfillSizeStats> copy = new LinkedHashMap<>();
+    source.forEach((cf, stats) -> {
+      BackfillSizeStats snapshot = new BackfillSizeStats();
+      snapshot.merge(stats);
+      copy.put(cf, snapshot);
+    });
+    return copy;
+  }
+
+  private void validateDryRunCheckpoint(boolean dryRun, BackfillCheckpoint checkpoint) {
+    if (dryRun
+        && checkpoint != null
+        && checkpoint.getStatus() != BackfillStatus.COMPLETED
+        && checkpoint.getScanned() > 0
+        && checkpoint.getStatsByCf() == null) {
+      throw new IllegalStateException(
+          "Existing dry-run checkpoint does not contain size statistics. "
+          + "A new dry-run is required to calculate complete size totals.");
+    }
   }
 }
