@@ -63,10 +63,10 @@ class ReceiptPayloadReaderTest {
                 CF, IUV, new RuntimeException()));
 
     assertThatThrownBy(() -> reader.readDocument(CF, IUV))
-        .isInstanceOf(AppException.class)
-        .hasMessageContaining(
-            new AppException(AppError.RECEIPT_NOT_FOUND, CF, IUV)
-                .getMessage());
+        .isInstanceOfSatisfying(
+            AppException.class,
+            e -> assertThat(e.getAppError())
+                .isEqualTo(AppError.RECEIPT_NOT_FOUND));
   }
 
   @Test
@@ -78,9 +78,14 @@ class ReceiptPayloadReaderTest {
         .thenThrow(exception);
 
     assertThatThrownBy(() -> reader.readDocument(CF, IUV))
-        .isInstanceOf(AppException.class)
-        .hasMessageContaining(
-            new AppException(AppError.DB_ERROR).getMessage());
+        .isInstanceOfSatisfying(
+            AppException.class,
+            e -> assertThat(e.getAppError())
+                .isEqualTo(AppError.DB_ERROR));
+
+    assertThat(
+        meterRegistry.counter("receipt.read", "source", "blob").count())
+        .isZero();
   }
 
   @Test
