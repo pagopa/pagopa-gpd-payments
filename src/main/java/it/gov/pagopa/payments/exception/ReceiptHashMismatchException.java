@@ -2,6 +2,9 @@ package it.gov.pagopa.payments.exception;
 
 public class ReceiptHashMismatchException extends RuntimeException {
   public ReceiptHashMismatchException(String cf, String iuv) {
-    super("Hash mismatch for receipt cf=" + cf + ", iuv=" + iuv);
+    super(
+        "Receipt integrity check failed: SHA-256 hash of the Blob document "
+        + "does not match the contentHash stored in the Table entity. "
+        + "cf=" + cf + ", iuv=" + iuv);
   }
 }
