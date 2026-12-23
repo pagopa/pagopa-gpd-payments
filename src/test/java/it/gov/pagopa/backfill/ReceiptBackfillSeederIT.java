@@ -1,6 +1,7 @@
 package it.gov.pagopa.backfill;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
@@ -16,14 +17,18 @@ import org.springframework.test.context.TestPropertySource;
     "receipts.backfill.seed.dry-run=false",
     "cron.job.schedule.retry.enabled=false"
 })
+@EnabledIfSystemProperty(
+    named = "receipts.backfill.seed.manual",
+    matches = "true"
+)
 class ReceiptBackfillSeederIT {
 
   @Autowired
   private ReceiptBackfillTestSeeder seeder;
 
-  //@Test
+  @Test
   void seedReceipts() {
-    //seeder.cleanupTestReceipts();
-    //seeder.seed();
+    seeder.cleanupTestReceipts();
+    seeder.seed();
   }
 }
