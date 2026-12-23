@@ -4,24 +4,15 @@ import com.azure.core.http.rest.PagedResponse;
 import com.azure.data.tables.TableClient;
 import com.azure.data.tables.models.ListEntitiesOptions;
 import com.azure.data.tables.models.TableEntity;
-import com.azure.data.tables.models.TableErrorCode;
 import com.azure.data.tables.models.TableServiceException;
-import feign.FeignException;
-import it.gov.pagopa.payments.entity.ReceiptEntity;
-import it.gov.pagopa.payments.entity.Status;
 import it.gov.pagopa.payments.exception.AppError;
 import it.gov.pagopa.payments.exception.AppException;
-import it.gov.pagopa.payments.mapper.ConvertTableEntityToReceiptEntity;
 import it.gov.pagopa.payments.mapper.ConvertTableEntityToReceiptModelResponse;
 import it.gov.pagopa.payments.model.*;
-import it.gov.pagopa.payments.client.GpdClient;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-
 import javax.validation.constraints.NotBlank;
-
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -32,15 +23,11 @@ import java.util.*;
 @Slf4j
 public class PaymentsService {
 
-    public static final String STATUS_PROPERTY = "status";
-
     public static final String ROWKEY_PROPERTY = "RowKey";
 
     public static final String DEBTOR_PROPERTY = "debtor";
 
-    @Autowired private TableClient tableClient;
-    @Autowired
-    private GpdClient gpdClient;
+    private final TableClient tableClient;
     
     @Value("${payments.receipts.months-window:3}")
     private int receiptsMonthsWindow;
@@ -80,28 +67,9 @@ public class PaymentsService {
     }
 
     public List<ReceiptModelResponse> mapReceiptsList(List<TableEntity> result) {
-        // for all the receipts in the azure table, only those that have been already PAID status or are
-        // in PAID status on GPD are returned
-        List<ReceiptModelResponse> checkedReceipts = new ArrayList<>();
-
-        for (TableEntity tableEntity : result) {
-            try {
-              checkedReceipts.add(
-                        ConvertTableEntityToReceiptModelResponse.mapTableEntityToReceiptModelResponse(tableEntity));
-            } catch (FeignException.NotFound e) {
-                log.warn(
-                        "[mapReceiptsList] Non-blocking error: "
-                                + "get not found exception in the recovery of payment options",
-                        e);
-            } catch (AppException e) {
-                log.warn(
-                        "[mapReceiptsList] Non-blocking error: Receipt is not in an eligible state on"
-                                + " GPD in order to be returned to the caller",
-                        e);
-            }
-        }
-
-        return checkedReceipts;
+      return result.stream()
+          .map(ConvertTableEntityToReceiptModelResponse::mapTableEntityToReceiptModelResponse)
+          .toList();
     }
     
     public PageInfo retrieveEntitiesByFilter(TableClient tableClient,

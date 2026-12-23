@@ -14,6 +14,7 @@ import com.microsoft.azure.storage.table.CloudTable;
 import com.microsoft.azure.storage.table.CloudTableClient;
 import com.microsoft.azure.storage.table.TableRequestOptions;
 import it.gov.pagopa.payments.entity.Status;
+import it.gov.pagopa.payments.exception.AppError;
 import it.gov.pagopa.payments.exception.AppException;
 import it.gov.pagopa.payments.model.PaymentsResult;
 
@@ -34,6 +35,13 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import com.azure.data.tables.models.ListEntitiesOptions;
+import com.azure.data.tables.models.TableServiceException;
 
 @Testcontainers
 class PaymentsServiceTest {
@@ -82,7 +90,6 @@ class PaymentsServiceTest {
       properties.put(STATUS_PROPERTY, Status.PAID.name());
       properties.put(PAYMENT_DATE_PROPERTY, LocalDateTime.now().minusDays(10).toString());
       tableEntity.setProperties(properties);
-      tableEntity.setProperties(properties);
       tableClientConfiguration().createEntity(tableEntity);
     }
     for (int i = 10; i < 15; i++) {
@@ -118,7 +125,7 @@ class PaymentsServiceTest {
   }
 
   @Test
-  void getReceiptByOrganizationFCAndIUV_403() {
+  void validateSegregationCodesForbidden() {
 
     PaymentsService paymentsService =
         buildPaymentsService();
@@ -132,6 +139,7 @@ class PaymentsServiceTest {
             "org123456", "0012345678910", validSegregationCodes));
 
     assertEquals(HttpStatus.FORBIDDEN, e.getHttpStatus());
+    assertEquals(AppError.FORBIDDEN_SEGREGATION_CODE, e.getAppError());
   }
 
   /** GET RECEIPTS */
@@ -327,29 +335,25 @@ class PaymentsServiceTest {
   }
 
   @Test
-  void getOrganizationReceipts_500() {
-    String wrongStorageConnectionString =
-        String.format(
-            "DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;TableEndpoint=http://%s:%s/devstoreaccount1;QueueEndpoint=http://%s:%s/devstoreaccount1;BlobEndpoint=http://%s:%s/devstoreaccount1",
-            azurite.getContainerIpAddress(),
-            azurite.getMappedPort(10002),
-            azurite.getContainerIpAddress(),
-            azurite.getMappedPort(10001),
-            azurite.getContainerIpAddress(),
-            azurite.getMappedPort(10000));
-    TableClient tableClient =
-        new TableClientBuilder()
-            .connectionString(wrongStorageConnectionString)
-            .tableName("receiptsTable")
-            .buildClient();
+  void getOrganizationReceipts_dbError() {
+    TableClient tableClient = mock(TableClient.class);
+
+    TableServiceException exception = mock(TableServiceException.class);
+    when(exception.getSuppressed()).thenReturn(new Throwable[0]);
+
+    when(tableClient.listEntities(
+        any(ListEntitiesOptions.class), isNull(), isNull()))
+        .thenThrow(exception);
+
     PaymentsService paymentsService = buildPaymentsService(tableClient);
 
-    try {
-      paymentsService.getOrganizationReceipts(
-              "org123456", null, null, null, null, 0, 100, null, null);
-    } catch (AppException e) {
-      assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, e.getHttpStatus());
-    }
+    AppException e = assertThrows(
+        AppException.class,
+        () -> paymentsService.getOrganizationReceipts(
+            "org123456", null, null, null, null,
+            0, 100, null, null));
+
+    assertEquals(AppError.DB_ERROR, e.getAppError());
   }
 
   @Test
@@ -426,26 +430,18 @@ class PaymentsServiceTest {
   }
 
   @Test
-  void getOrganizationReceipts_fromAfterTo_badRequest(){
-    PaymentsService paymentsService =
-        buildPaymentsService();
+  void getOrganizationReceipts_fromAfterTo_badRequest() {
+    PaymentsService paymentsService = buildPaymentsService();
 
-    ReflectionTestUtils.setField(paymentsService, "receiptsMonthsWindow", 3);
+    AppException e = assertThrows(
+        AppException.class,
+        () -> paymentsService.getOrganizationReceipts(
+            "org123456", null, null,
+            "2022-12-01", "2022-10-01",
+            0, 100, null, null));
 
-    try {
-      paymentsService.getOrganizationReceipts(
-          "org123456",
-          null,
-          null,
-          "2022-12-01",
-          "2022-10-01",
-          0,
-          100,
-          null,
-          null);
-    } catch (AppException e) {
-      assertEquals(HttpStatus.BAD_REQUEST, e.getHttpStatus());
-    }
+    assertEquals(HttpStatus.BAD_REQUEST, e.getHttpStatus());
+    assertEquals(AppError.INVALID_DATE_RANGE, e.getAppError());
   }
 
   @Test
@@ -598,21 +594,34 @@ class PaymentsServiceTest {
   void getOrganizationReceipts_invalidDateTimeFormat_badRequest() {
     PaymentsService paymentsService = buildPaymentsService();
 
-    try {
-      paymentsService.getOrganizationReceipts(
-          "org123456",
-          null,
-          null,
-          "2026/03/30 08:20:00",
-          null,
-          0,
-          100,
-          null,
-          null);
-    } catch (AppException e) {
-      assertEquals(HttpStatus.BAD_REQUEST, e.getHttpStatus());
-      assertEquals("Invalid date range", e.getTitle());
-    }
+    AppException e = assertThrows(
+        AppException.class,
+        () -> paymentsService.getOrganizationReceipts(
+            "org123456", null, null,
+            "2026/03/30 08:20:00", null,
+            0, 100, null, null));
+
+    assertEquals(HttpStatus.BAD_REQUEST, e.getHttpStatus());
+    assertEquals(AppError.INVALID_DATE_RANGE, e.getAppError());
+    assertEquals("Invalid date range", e.getTitle());
+  }
+
+  @Test
+  void validateSegregationCodesWithNullCodes() {
+    PaymentsService paymentsService = buildPaymentsService();
+
+    assertDoesNotThrow(
+        () -> paymentsService.validateSegregationCodes(
+            "org123456", "001234567891011", null));
+  }
+
+  @Test
+  void validateSegregationCodesWithEmptyCodes() {
+    PaymentsService paymentsService = buildPaymentsService();
+
+    assertDoesNotThrow(
+        () -> paymentsService.validateSegregationCodes(
+            "org123456", "001234567891011", Collections.emptyList()));
   }
 
   // HELPER METHODS
