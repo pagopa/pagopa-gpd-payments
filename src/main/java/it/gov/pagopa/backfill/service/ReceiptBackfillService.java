@@ -106,7 +106,8 @@ public class ReceiptBackfillService {
         receiptBlobStore.upload(
             organizationFiscalCode,
             iuv,
-            document);
+            document,
+            false);
 
       } catch (BlobStorageException e) {
 

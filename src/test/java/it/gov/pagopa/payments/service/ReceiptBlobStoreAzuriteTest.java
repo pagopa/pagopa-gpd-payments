@@ -101,4 +101,22 @@ class ReceiptBlobStoreAzuriteTest {
     assertThat(store.download("CF1", "UPLOAD_DIFFERENT"))
         .isEqualTo(original);
   }
+
+  @Test
+  void uploadWithoutIdempotencyRejectsExistingBlob() {
+    byte[] content = "receipt".getBytes(StandardCharsets.UTF_8);
+
+    store.upload("CF1", "UPLOAD_STRICT", content, false);
+
+    assertThatThrownBy(
+        () -> store.upload("CF1", "UPLOAD_STRICT", content, false))
+        .isInstanceOfSatisfying(
+            BlobStorageException.class,
+            e -> assertThat(e.getErrorCode())
+                .isEqualTo(BlobErrorCode.BLOB_ALREADY_EXISTS));
+
+    assertThat(store.download("CF1", "UPLOAD_STRICT"))
+        .isEqualTo(content);
+  }
+
 }

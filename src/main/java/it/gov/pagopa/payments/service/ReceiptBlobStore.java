@@ -34,10 +34,20 @@ public class ReceiptBlobStore {
       throw e;
     }
   }
+
   public void upload(
       String organizationFiscalCode,
       String iuv,
       byte[] content) {
+
+    upload(organizationFiscalCode, iuv, content, true);
+  }
+
+  public void upload(
+      String organizationFiscalCode,
+      String iuv,
+      byte[] content,
+      boolean idempotent) {
 
     BlobClient blobClient =
         container.getBlobClient(
@@ -48,7 +58,8 @@ public class ReceiptBlobStore {
           new ByteArrayInputStream(content),
           content.length);
     } catch (BlobStorageException e) {
-      if (BlobErrorCode.BLOB_ALREADY_EXISTS.equals(e.getErrorCode())
+      if (idempotent
+          && BlobErrorCode.BLOB_ALREADY_EXISTS.equals(e.getErrorCode())
           && Arrays.equals(content, blobClient.downloadContent().toBytes())) {
         return;
       }
