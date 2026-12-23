@@ -7,6 +7,8 @@ import com.azure.core.util.BinaryData;
 import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.BlobServiceClient;
 import com.azure.storage.blob.BlobServiceClientBuilder;
+import com.azure.storage.blob.models.BlobErrorCode;
+import com.azure.storage.blob.models.BlobStorageException;
 import it.gov.pagopa.payments.exception.ReceiptBlobNotFoundException;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeAll;
@@ -59,4 +61,62 @@ class ReceiptBlobStoreAzuriteTest {
     assertThatThrownBy(() -> store.download("CF1", "MISSING"))
         .isInstanceOf(ReceiptBlobNotFoundException.class);
   }
+
+  @Test
+  void uploadNewBlob() {
+    byte[] content = "receipt".getBytes(StandardCharsets.UTF_8);
+
+    store.upload("CF1", "UPLOAD_NEW", content);
+
+    assertThat(store.download("CF1", "UPLOAD_NEW"))
+        .isEqualTo(content);
+  }
+
+  @Test
+  void uploadSameContentIsIdempotent() {
+    byte[] content = "receipt".getBytes(StandardCharsets.UTF_8);
+
+    store.upload("CF1", "UPLOAD_SAME", content);
+
+    store.upload("CF1", "UPLOAD_SAME", content);
+
+    assertThat(store.download("CF1", "UPLOAD_SAME"))
+        .isEqualTo(content);
+  }
+
+  @Test
+  void uploadDifferentContentThrowsWithoutOverwriting() {
+    byte[] original = "original".getBytes(StandardCharsets.UTF_8);
+    byte[] different = "different".getBytes(StandardCharsets.UTF_8);
+
+    store.upload("CF1", "UPLOAD_DIFFERENT", original);
+
+    assertThatThrownBy(
+        () -> store.upload("CF1", "UPLOAD_DIFFERENT", different))
+        .isInstanceOfSatisfying(
+            BlobStorageException.class,
+            e -> assertThat(e.getErrorCode())
+                .isEqualTo(BlobErrorCode.BLOB_ALREADY_EXISTS));
+
+    assertThat(store.download("CF1", "UPLOAD_DIFFERENT"))
+        .isEqualTo(original);
+  }
+
+  @Test
+  void uploadWithoutIdempotencyRejectsExistingBlob() {
+    byte[] content = "receipt".getBytes(StandardCharsets.UTF_8);
+
+    store.upload("CF1", "UPLOAD_STRICT", content, false);
+
+    assertThatThrownBy(
+        () -> store.upload("CF1", "UPLOAD_STRICT", content, false))
+        .isInstanceOfSatisfying(
+            BlobStorageException.class,
+            e -> assertThat(e.getErrorCode())
+                .isEqualTo(BlobErrorCode.BLOB_ALREADY_EXISTS));
+
+    assertThat(store.download("CF1", "UPLOAD_STRICT"))
+        .isEqualTo(content);
+  }
+
 }

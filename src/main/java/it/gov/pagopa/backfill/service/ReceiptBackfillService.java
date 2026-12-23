@@ -122,7 +122,8 @@ public class ReceiptBackfillService {
         receiptBlobStore.upload(
             organizationFiscalCode,
             iuv,
-            document);
+            document,
+            false);
       } catch (BlobStorageException e) {
           if (e.getStatusCode() == 409
               && e.getErrorCode() == BlobErrorCode.BLOB_ALREADY_EXISTS) {
