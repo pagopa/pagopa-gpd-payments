@@ -195,14 +195,7 @@ public class ReceiptBackfillTestSeeder {
             tableClient.createEntity(entity);
           }
 
-          if (delayMs > 0) {
-            try {
-              TimeUnit.MILLISECONDS.sleep(delayMs);
-            } catch (InterruptedException e) {
-              Thread.currentThread().interrupt();
-              throw new IllegalStateException("Seeder interrupted", e);
-            }
-          }
+          applySeedingDelay();
 
           scenarioCounts.merge(
               scenario,
@@ -244,6 +237,22 @@ public class ReceiptBackfillTestSeeder {
         "Receipt test seeding completed. totalCreated={}",
         totalCreated
     );
+  }
+
+  @SuppressWarnings("java:S2925")
+  private void applySeedingDelay() {
+    if (delayMs <= 0) {
+      return;
+    }
+
+    try {
+      // Intentional throttling to avoid overloading Azure Table Storage
+      // during manual receipt test data generation.
+      TimeUnit.MILLISECONDS.sleep(delayMs);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Seeder interrupted", e);
+    }
   }
 
   private SeedScenario getScenario(int index, int total) {
