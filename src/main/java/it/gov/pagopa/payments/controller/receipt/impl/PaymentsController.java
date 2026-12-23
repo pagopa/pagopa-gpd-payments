@@ -10,7 +10,6 @@ import it.gov.pagopa.payments.service.PaymentsService;
 import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.util.ArrayList;
 import java.util.Arrays;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -27,8 +26,15 @@ public class PaymentsController implements IPaymentsController {
   private static final String ARG_TO = "to";
   private static final String SEGREGATION_CODES_SEPARATOR = ",";
 
-  @Autowired private PaymentsService paymentsService;
-  @Autowired private ReceiptPayloadReader payloadReader;
+  private final PaymentsService paymentsService;
+  private final ReceiptPayloadReader payloadReader;
+
+  public PaymentsController(
+      PaymentsService paymentsService,
+      ReceiptPayloadReader payloadReader) {
+    this.paymentsService = paymentsService;
+    this.payloadReader = payloadReader;
+  }
 
   @Override
   public ResponseEntity<String> getReceiptByIUV(
