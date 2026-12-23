@@ -95,7 +95,7 @@ public class PartnerService {
 
   private final ReceiptBlobStore receiptBlobStore;
 
-  private final Boolean blobWriteEnabled;
+  private final boolean blobWriteEnabled;
 
 
   public PartnerService(
@@ -110,7 +110,7 @@ public class PartnerService {
       VerticalServicesConfig verticalServicesConfig,
       RestTemplate restTemplate,
       ReceiptBlobStore receiptBlobStore,
-      @Value(value = "${receipts.blob.write-enabled:false}") Boolean blobWriteEnabled) {
+      @Value(value = "${receipts.blob.write-enabled:false}") boolean blobWriteEnabled) {
     this.queueSendInvisibilityTime = queueSendInvisibilityTime;
     this.factory = factory;
     this.gpdClient = gpdClient;
@@ -990,10 +990,7 @@ public class PartnerService {
       paymentOption = gpdClient.sendPaymentOptionReceipt(organizationFiscalCode, noticeNumber, body);
 
       // To exclude receipts from being saved, it is necessary to know if a PD is not ACA.
-      boolean isNotACA = true; // default GPD -> it isn't ACA
-      if(paymentOption.getServiceType() != null) {
-        isNotACA = !paymentOption.getServiceType().equals(SERVICE_TYPE_ACA);
-      }
+      boolean isNotACA = !SERVICE_TYPE_ACA.equals(paymentOption.getServiceType());
 
       // Saving the receipt if the PaymentOption is in the PO_PAID status and service type isn't ACA,
       // includes all other service types ie GPD, WISP. ACA receipts are saved only if they are stand-in payments.
@@ -1008,10 +1005,7 @@ public class PartnerService {
             noticeNumber);
         boolean receiptNotFoundInStorage = this.getReceipt(organizationFiscalCode, creditorReferenceId) == null;
 
-        boolean isNotACA = true; // default GPD -> it isn't ACA
-        if(paymentOption.getServiceType() != null) {
-          isNotACA = !paymentOption.getServiceType().equals(SERVICE_TYPE_ACA);
-        }
+        boolean isNotACA = !SERVICE_TYPE_ACA.equals(paymentOption.getServiceType());
 
         if (receiptNotFoundInStorage && (isNotACA || isStandIn)) {
           // if receipt is not found, or it's a {GPD,WISP} payment, or it's an ACA payments paid in stand-in,
