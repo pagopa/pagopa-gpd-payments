@@ -5,6 +5,7 @@ import com.azure.data.tables.TableClient;
 import com.azure.data.tables.models.TableEntity;
 import com.azure.data.tables.models.TableServiceException;
 import it.gov.pagopa.payments.service.ReceiptBlobStore;
+import java.util.concurrent.TimeUnit;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -196,12 +197,10 @@ public class ReceiptBackfillTestSeeder {
 
           if (delayMs > 0) {
             try {
-              Thread.sleep(delayMs);
+              TimeUnit.MILLISECONDS.sleep(delayMs);
             } catch (InterruptedException e) {
               Thread.currentThread().interrupt();
-              throw new IllegalStateException(
-                  "Seeder interrupted", e
-              );
+              throw new IllegalStateException("Seeder interrupted", e);
             }
           }
 
