@@ -5,7 +5,6 @@ import com.azure.storage.blob.models.BlobStorageException;
 import com.azure.storage.queue.QueueClient;
 import com.azure.storage.queue.models.QueueMessageItem;
 import com.microsoft.azure.storage.StorageException;
-import com.azure.data.tables.models.TableServiceException;
 import feign.FeignException;
 import it.gov.pagopa.payments.endpoints.validation.exceptions.PartnerValidationException;
 import it.gov.pagopa.payments.entity.ReceiptEntity;
@@ -149,8 +148,12 @@ public class SchedulerService {
                     receiptEntity,
                     failureBody);
             queueClient.deleteMessage(queueMessageItem.getMessageId(), queueMessageItem.getPopReceipt());
-        } catch (FeignException | URISyntaxException | InvalidKeyException | StorageException |
-                 BlobStorageException | TableServiceException e) {
+        } catch (FeignException | URISyntaxException | InvalidKeyException | StorageException | BlobStorageException | AppException e) {
+
+            if (e instanceof AppException appException
+                && appException.getAppError() != AppError.DB_ERROR) {
+              throw appException;
+            }
 
             long retryDelay =
                     calculateRetryVisibilityTimeout(

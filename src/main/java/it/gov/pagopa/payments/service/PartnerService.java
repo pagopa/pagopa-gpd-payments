@@ -623,13 +623,13 @@ public class PartnerService {
   }
 
   private void saveReceipt(ReceiptEntity receiptEntity, String documentStr) {
+    byte[] document = documentStr.getBytes(StandardCharsets.UTF_8);
 
-      byte[] document = documentStr.getBytes(StandardCharsets.UTF_8);
+    receiptBlobStore.upload(
+        receiptEntity.getOrganizationFiscalCode(),
+        receiptEntity.getIuv(),
+        document);
 
-      receiptBlobStore.upload(
-          receiptEntity.getOrganizationFiscalCode(),
-          receiptEntity.getIuv(),
-          document);
     try {
       TableEntity tableEntity =
           ConvertReceiptEntityToTableEntity.convertReceiptToTableEntity(receiptEntity);
@@ -641,8 +641,9 @@ public class PartnerService {
           && e.getValue().getErrorCode() == TableErrorCode.ENTITY_ALREADY_EXISTS) {
         throw new PartnerValidationException(PaaErrorEnum.PAA_RECEIPT_DUPLICATA);
       }
+
       log.error(DBERROR, e);
-      throw e;
+      throw new AppException(AppError.DB_ERROR);
     }
   }
 
@@ -658,7 +659,7 @@ public class PartnerService {
       }
 
       log.error(DBERROR, e);
-      throw e;
+      throw new AppException(AppError.DB_ERROR);
     }
   }
 
@@ -888,7 +889,7 @@ public class PartnerService {
           null,
           Context.NONE);
       throw new PartnerValidationException(PaaErrorEnum.PAA_SEMANTICA);
-    } catch (BlobStorageException | TableServiceException e) {
+    } catch (BlobStorageException e) {
       log.error(
           "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: Receipt storage exception [noticeNumber={}]",
           noticeNumber,
@@ -915,6 +916,28 @@ public class PartnerService {
           null,
           Context.NONE);
       throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
+    } catch (AppException e) {
+      if (e.getAppError() == AppError.DB_ERROR) {
+        log.error(
+            "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: DB exception [noticeNumber={}]",
+            noticeNumber,
+            e);
+
+        queueClient.sendMessageWithResponse(
+            document,
+            Duration.ofSeconds(queueSendInvisibilityTime),
+            null,
+            null,
+            Context.NONE);
+      } else {
+        log.error(
+            "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: Generic Error [noticeNumber={}]",
+            noticeNumber,
+            e);
+      }
+
+      throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
+
     } catch (PartnerValidationException e) {
       // { PAA_RECEIPT_DUPLICATA, PAA_PAGAMENTO_SCONOSCIUTO }
       throw e;
@@ -975,8 +998,8 @@ public class PartnerService {
           // the receipt will be saved in the storage with the PAID status.
           this.saveReceipt(receiptEntity, document);
         }
-      } catch (BlobStorageException | TableServiceException | PartnerValidationException ex) {
-          throw ex;
+      } catch (BlobStorageException | AppException | PartnerValidationException ex) {
+        throw ex;
       } catch (Exception ex) {
         log.error(
             "[getReceiptPaymentOption] GPD Generic Error [noticeNumber={}] during receipt status"
