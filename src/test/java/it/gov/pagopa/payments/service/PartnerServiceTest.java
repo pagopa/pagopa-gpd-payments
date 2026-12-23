@@ -1,9 +1,9 @@
 package it.gov.pagopa.payments.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.Assert.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -49,7 +49,6 @@ import it.gov.pagopa.payments.model.partner.PaVerifyPaymentNoticeReq;
 import it.gov.pagopa.payments.model.partner.PaVerifyPaymentNoticeRes;
 import it.gov.pagopa.payments.model.partner.StAmountOption;
 import it.gov.pagopa.payments.model.partner.StOutcome;
-import it.gov.pagopa.payments.model.spontaneous.PaymentPositionModel;
 import it.gov.pagopa.payments.client.GpdClient;
 import it.gov.pagopa.payments.config.VerticalServicesConfig;
 import it.gov.pagopa.payments.utils.AzuriteStorageUtil;
@@ -64,8 +63,6 @@ import javax.xml.datatype.DatatypeConfigurationException;
 import javax.xml.datatype.DatatypeConstants;
 import javax.xml.datatype.DatatypeFactory;
 import javax.xml.datatype.XMLGregorianCalendar;
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.stream.XMLStreamException;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.ClassRule;
 import org.junit.jupiter.api.Assertions;
@@ -92,7 +89,15 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
-import org.xml.sax.SAXException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import com.azure.core.util.Context;
+import com.azure.data.tables.models.TableEntity;
+import com.azure.data.tables.models.TableServiceException;
+import com.azure.storage.blob.models.BlobStorageException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 @Testcontainers
 @ExtendWith(MockitoExtension.class)
@@ -103,8 +108,7 @@ class PartnerServiceTest {
   // NOTE: PartnerService's constructor has too many parameters (Resource, primitives, Lists, ...)
   // for Mockito's @InjectMocks to reliably resolve by type: it silently creates brand-new mocks
   // instead of reusing the ones declared/stubbed below, so stubs are never actually hit. Built
-  // explicitly here (same pattern used elsewhere in this class via "new PartnerService(...)"),
-  // with null for the Azure table/queue clients that these tests don't exercise.
+  // explicitly here (same pattern used elsewhere in this class via "new PartnerService(...)")
   private PartnerService partnerService;
 
   @Mock private ObjectFactory factory;
@@ -114,6 +118,12 @@ class PartnerServiceTest {
   @Mock private VerticalServicesConfig verticalServicesConfig;
 
   @Mock private RestTemplate restTemplate;
+
+  @Mock private ReceiptBlobStore receiptBlobStore;
+
+  @Mock private TableClient tableClient;
+
+  @Mock private QueueClient queueClient;
 
   private String genericService = "/xsd/general-service.xsd";
   ResourceLoader resourceLoader = new DefaultResourceLoader();
@@ -152,11 +162,12 @@ class PartnerServiceTest {
             List.of(),
             factory,
             gpdClient,
-            null,
-            null,
+            tableClient,
+            queueClient,
             customizedModelMapper,
             verticalServicesConfig,
-            restTemplate);
+            restTemplate,
+            receiptBlobStore);
   }
 
   @Test
@@ -482,7 +493,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("34");
@@ -532,7 +544,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222222");
@@ -582,7 +595,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222222");
@@ -638,7 +652,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock(iuv);
@@ -690,7 +705,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222224");
@@ -740,7 +756,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222225");
 
@@ -789,7 +806,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222226");
@@ -825,6 +843,143 @@ class PartnerServiceTest {
   }
 
   @Test
+  void shouldQueueReceiptWhenTablePersistenceFails()
+      throws DatatypeConfigurationException, IOException {
+
+    PaSendRTReq request = PaSendRTReqMock.getMock("11111111112222290");
+
+    PaymentOptionModelResponse paymentOption =
+        MockUtil.readModelFromFile(
+            "gpd/receiptPaymentOption.json",
+            PaymentOptionModelResponse.class);
+
+    when(gpdClient.sendPaymentOptionReceipt(
+        anyString(), anyString(), any(PaymentOptionModel.class)))
+        .thenReturn(paymentOption);
+
+    var exception = mock(TableServiceException.class);
+    when(exception.getSuppressed()).thenReturn(new Throwable[0]);
+
+    doThrow(exception)
+        .when(tableClient)
+        .createEntity(any(TableEntity.class));
+
+    assertThatThrownBy(() -> partnerService.paSendRT(request))
+        .isInstanceOfSatisfying(
+            PartnerValidationException.class,
+            e -> assertThat(e.getError())
+                .isEqualTo(PaaErrorEnum.PAA_SYSTEM_ERROR));
+
+    ArgumentCaptor<byte[]> blobContent =
+        ArgumentCaptor.forClass(byte[].class);
+
+    ArgumentCaptor<String> queuedContent =
+        ArgumentCaptor.forClass(String.class);
+
+    InOrder order = inOrder(receiptBlobStore, tableClient, queueClient);
+
+    order.verify(receiptBlobStore)
+        .upload(anyString(), anyString(), blobContent.capture());
+
+    order.verify(tableClient)
+        .createEntity(any(TableEntity.class));
+
+    order.verify(queueClient)
+        .sendMessageWithResponse(
+            queuedContent.capture(),
+            eq(Duration.ofSeconds(queueSendInvisibilityTime)),
+            isNull(),
+            isNull(),
+            eq(Context.NONE));
+
+    assertThat(queuedContent.getValue()).isNotBlank();
+
+    assertThat(queuedContent.getValue())
+        .isEqualTo(
+            new String(blobContent.getValue(), StandardCharsets.UTF_8));
+  }
+
+  @Test
+  void shouldQueueReceiptWhenTableLookupFailsDuringGpdConflict()
+      throws DatatypeConfigurationException {
+
+    PaSendRTReq request = PaSendRTReqMock.getMock("11111111112222291");
+
+    var conflictException = mock(FeignException.Conflict.class);
+    lenient().when(conflictException.getSuppressed())
+        .thenReturn(new Throwable[0]);
+
+    var tableException = mock(TableServiceException.class);
+    when(tableException.getSuppressed())
+        .thenReturn(new Throwable[0]);
+
+    when(gpdClient.sendPaymentOptionReceipt(
+        anyString(), anyString(), any(PaymentOptionModel.class)))
+        .thenThrow(conflictException);
+
+    when(tableClient.getEntity(anyString(), anyString()))
+        .thenThrow(tableException);
+
+    assertThatThrownBy(() -> partnerService.paSendRT(request))
+        .isInstanceOfSatisfying(
+            PartnerValidationException.class,
+            e -> assertThat(e.getError())
+                .isEqualTo(PaaErrorEnum.PAA_SYSTEM_ERROR));
+
+    verify(queueClient)
+        .sendMessageWithResponse(
+            anyString(),
+            eq(Duration.ofSeconds(queueSendInvisibilityTime)),
+            isNull(),
+            isNull(),
+            eq(Context.NONE));
+
+    verifyNoInteractions(receiptBlobStore);
+
+    verify(tableClient, never())
+        .createEntity(any(TableEntity.class));
+  }
+
+  @Test
+  void shouldQueueReceiptWhenBlobUploadFails()
+      throws DatatypeConfigurationException, IOException {
+
+    PaSendRTReq request = PaSendRTReqMock.getMock("11111111112222292");
+
+    PaymentOptionModelResponse paymentOption =
+        MockUtil.readModelFromFile(
+            "gpd/receiptPaymentOption.json",
+            PaymentOptionModelResponse.class);
+
+    when(gpdClient.sendPaymentOptionReceipt(
+        anyString(), anyString(), any(PaymentOptionModel.class)))
+        .thenReturn(paymentOption);
+
+    var exception = mock(BlobStorageException.class);
+    when(exception.getSuppressed()).thenReturn(new Throwable[0]);
+
+    doThrow(exception)
+        .when(receiptBlobStore)
+        .upload(anyString(), anyString(), any(byte[].class));
+
+    assertThatThrownBy(() -> partnerService.paSendRT(request))
+        .isInstanceOfSatisfying(
+            PartnerValidationException.class,
+            e -> assertThat(e.getError())
+                .isEqualTo(PaaErrorEnum.PAA_SYSTEM_ERROR));
+
+    verify(queueClient)
+        .sendMessageWithResponse(
+            anyString(),
+            eq(Duration.ofSeconds(queueSendInvisibilityTime)),
+            isNull(),
+            isNull(),
+            eq(Context.NONE));
+
+    verifyNoInteractions(tableClient);
+  }
+
+  @Test
   void azureStorageTest() throws InvalidKeyException, URISyntaxException, StorageException {
     AzuriteStorageUtil azuriteStorageUtil = new AzuriteStorageUtil(storageConnectionString, true);
     azuriteStorageUtil.createTable("testTable");
@@ -846,7 +1001,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     var requestBody = PaDemandNoticePaymentReqMock.getMock();
@@ -910,7 +1066,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     var requestBody = PaDemandNoticePaymentReqMock.getMock();
@@ -952,7 +1109,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaGetPaymentV2Request requestBody = PaGetPaymentReqMock.getMockV2();
@@ -1020,7 +1178,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaGetPaymentV2Request requestBody = PaGetPaymentReqMock.getMockV2();
@@ -1068,7 +1227,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaGetPaymentV2Request requestBody = PaGetPaymentReqMock.getMockTransferTypePAGOPA();
@@ -1159,7 +1319,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaGetPaymentV2Request requestBody = PaGetPaymentReqMock.getMockV2();
@@ -1275,7 +1436,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222231");
@@ -1325,7 +1487,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222232");
@@ -1375,7 +1538,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222232");
@@ -1431,7 +1595,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2(iuv);
@@ -1483,7 +1648,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222234");
@@ -1533,7 +1699,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222235");
 
@@ -1582,7 +1749,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222236");
@@ -1632,7 +1800,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTV2Request requestBody = PaSendRTReqMock.getMockV2("11111111112222239");
@@ -1685,7 +1854,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222240");
@@ -1738,7 +1908,8 @@ class PartnerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
     // Test preconditions
     PaSendRTReq requestBody = PaSendRTReqMock.getMock("11111111112222225");
 

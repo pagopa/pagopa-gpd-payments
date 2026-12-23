@@ -158,8 +158,8 @@ public class ErrorHandler extends ResponseEntityExceptionHandler {
 
     if (ex.getCause() != null) {
       log.warn(
-            "App Exception raised: " + ex.getMessage() + "\nCause of the App Exception: ",
-            ex.getCause());
+          "App Exception raised: " + ex.getMessage() + "\nCause of the App Exception: ",
+          ex.getCause());
     } else {
       if (ex.getHttpStatus() != HttpStatus.NOT_FOUND)
         log.warn("App Exception raised: " + ex.getMessage());
@@ -195,7 +195,8 @@ public class ErrorHandler extends ResponseEntityExceptionHandler {
   }
 
   @ExceptionHandler(ConstraintViolationException.class)
-  protected ResponseEntity<String> handleConstraintViolationError(final ConstraintViolationException exception) {
+  protected ResponseEntity<String> handleConstraintViolationError(
+      final ConstraintViolationException exception) {
     return new ResponseEntity<>(HttpStatus.BAD_REQUEST);
   }
 

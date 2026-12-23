@@ -4,24 +4,15 @@ import com.azure.core.http.rest.PagedResponse;
 import com.azure.data.tables.TableClient;
 import com.azure.data.tables.models.ListEntitiesOptions;
 import com.azure.data.tables.models.TableEntity;
-import com.azure.data.tables.models.TableErrorCode;
 import com.azure.data.tables.models.TableServiceException;
-import feign.FeignException;
-import it.gov.pagopa.payments.entity.ReceiptEntity;
-import it.gov.pagopa.payments.entity.Status;
 import it.gov.pagopa.payments.exception.AppError;
 import it.gov.pagopa.payments.exception.AppException;
-import it.gov.pagopa.payments.mapper.ConvertTableEntityToReceiptEntity;
 import it.gov.pagopa.payments.mapper.ConvertTableEntityToReceiptModelResponse;
 import it.gov.pagopa.payments.model.*;
-import it.gov.pagopa.payments.client.GpdClient;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-
 import javax.validation.constraints.NotBlank;
-
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -32,21 +23,16 @@ import java.util.*;
 @Slf4j
 public class PaymentsService {
 
-    public static final String STATUS_PROPERTY = "status";
-
     public static final String ROWKEY_PROPERTY = "RowKey";
 
     public static final String DEBTOR_PROPERTY = "debtor";
 
-    @Autowired private TableClient tableClient;
-    @Autowired
-    private GpdClient gpdClient;
+    private final TableClient tableClient;
     
     @Value("${payments.receipts.months-window:3}")
     private int receiptsMonthsWindow;
 
-    public PaymentsService(GpdClient gpdClient, TableClient tableClient) {
-        this.gpdClient = gpdClient;
+    public PaymentsService(TableClient tableClient) {
         this.tableClient = tableClient;
     }
 
@@ -62,7 +48,7 @@ public class PaymentsService {
             String debtorOrIuv) {
         try {
         	
-        	String[] normalizedDateRange = normalizeDateRange(from, to);
+        	  String[] normalizedDateRange = normalizeDateRange(from, to);
             String normalizedFrom = normalizedDateRange[0];
             String normalizedTo = normalizedDateRange[1];
         	
@@ -70,7 +56,7 @@ public class PaymentsService {
                     organizationFiscalCode, debtor, service, normalizedFrom, normalizedTo, pageNum, pageSize, segCodes, debtorOrIuv);
             
             List<ReceiptModelResponse> checkedReceipts =
-                    getGPDCheckedReceiptsList(filteredEntities.getReceiptsList());
+                mapReceiptsList(filteredEntities.getReceiptsList());
             
             return this.setReceiptsOutput(checkedReceipts, filteredEntities.getTotalPages(), pageNum);
 
@@ -80,79 +66,10 @@ public class PaymentsService {
         }
     }
 
-    public ReceiptEntity getReceiptByOrganizationFCAndIUV(
-            @NotBlank String organizationFiscalCode, @NotBlank String iuv, List<String> validSegregationCodes) {
-
-        try {
-            if(validSegregationCodes != null && !validSegregationCodes.isEmpty() && iuv.length() > 1) {
-                String iuvSegregationCode = iuv.substring(0,2);
-                if(!isBrokerAuthorized(iuvSegregationCode, validSegregationCodes))
-                    throw new AppException(AppError.FORBIDDEN_SEGREGATION_CODE, iuvSegregationCode, organizationFiscalCode, iuv);
-            }
-
-            TableEntity tableEntity = tableClient.getEntity(organizationFiscalCode, iuv);
-            this.checkGPDDebtPosStatus(tableEntity);
-            return ConvertTableEntityToReceiptEntity.mapTableEntityToReceiptEntity(tableEntity);
-        } catch (TableServiceException e) {
-            if(e.getValue().getErrorCode() == TableErrorCode.RESOURCE_NOT_FOUND){
-                throw new AppException(AppError.RECEIPT_NOT_FOUND, organizationFiscalCode, iuv);
-            }
-            log.error("Error in organization table connection", e);
-            throw new AppException(AppError.DB_ERROR);
-        }
-    }
-
-    public void checkGPDDebtPosStatus(TableEntity tableEntity) {
-        try {
-            Object statusProperty = tableEntity.getProperty(STATUS_PROPERTY);
-            String status = statusProperty != null ? statusProperty.toString().trim() : null;
-
-            // the check on GPD is necessary if the status of the receipt is different from PAID
-            if (!Status.PAID.name().equalsIgnoreCase(status)) {
-                PaymentsModelResponse paymentOption =
-                        gpdClient.getPaymentOption(tableEntity.getPartitionKey(), tableEntity.getRowKey());
-
-                if (paymentOption != null && paymentOption.getStatus().equals(PaymentOptionStatus.PO_UNPAID)) {
-                    throw new AppException(
-                            AppError.UNPROCESSABLE_RECEIPT,
-                            paymentOption.getStatus(),
-                            tableEntity.getPartitionKey(),
-                            tableEntity.getRowKey());
-                }
-
-                // if no exception is raised the status on GPD is correctly in PAID -> for congruence update receipt status
-                tableEntity.addProperty(STATUS_PROPERTY, Status.PAID.name());
-                tableClient.updateEntity(tableEntity);
-            }
-        } catch (TableServiceException e) {
-            throw new AppException(AppError.DB_ERROR, "Error when updating receipt status");
-        }
-    }
-    
-    public List<ReceiptModelResponse> getGPDCheckedReceiptsList(List<TableEntity> result) {
-        // for all the receipts in the azure table, only those that have been already PAID status or are
-        // in PAID status on GPD are returned
-        List<ReceiptModelResponse> checkedReceipts = new ArrayList<>();
-
-        for (TableEntity tableEntity : result) {
-            try {
-                this.checkGPDDebtPosStatus(tableEntity);
-                checkedReceipts.add(
-                        ConvertTableEntityToReceiptModelResponse.mapTableEntityToReceiptModelResponse(tableEntity));
-            } catch (FeignException.NotFound e) {
-                log.warn(
-                        "[getGPDCheckedReceiptsList] Non-blocking error: "
-                                + "get not found exception in the recovery of payment options",
-                        e);
-            } catch (AppException e) {
-                log.warn(
-                        "[getGPDCheckedReceiptsList] Non-blocking error: Receipt is not in an eligible state on"
-                                + " GPD in order to be returned to the caller",
-                        e);
-            }
-        }
-
-        return checkedReceipts;
+    public List<ReceiptModelResponse> mapReceiptsList(List<TableEntity> result) {
+      return result.stream()
+          .map(ConvertTableEntityToReceiptModelResponse::mapTableEntityToReceiptModelResponse)
+          .toList();
     }
     
     public PageInfo retrieveEntitiesByFilter(TableClient tableClient,
@@ -229,16 +146,6 @@ public class PaymentsService {
     			.receiptsList(filteredReceipts)
     			.totalPages(totalPages)
     			.build();
-    }
-    
-    private boolean isBrokerAuthorized(String iuvSegregationCode, List<String> brokerSegregationCodes) {
-        // verify that IUV is linked with one of segregation code for which the broker is authorized
-        for(String code: brokerSegregationCodes) {
-            if(code.equals(iuvSegregationCode))
-                return true;
-        }
-
-        return false;
     }
 
     private static String getStartsWithFilter(String field, String startsWith) {
@@ -328,5 +235,24 @@ public class PaymentsService {
         };
     }
 
+    public void validateSegregationCodes(
+        String organizationFiscalCode,
+        String iuv,
+        List<String> validSegregationCodes) {
 
+      if (validSegregationCodes != null
+          && !validSegregationCodes.isEmpty()
+          && iuv.length() > 1) {
+
+        String iuvSegregationCode = iuv.substring(0, 2);
+
+        if (!validSegregationCodes.contains(iuvSegregationCode)) {
+          throw new AppException(
+              AppError.FORBIDDEN_SEGREGATION_CODE,
+              iuvSegregationCode,
+              organizationFiscalCode,
+              iuv);
+        }
+      }
+    }
 }

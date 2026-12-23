@@ -24,20 +24,18 @@ import it.gov.pagopa.payments.model.partner.*;
 import it.gov.pagopa.payments.client.GpdClient;
 import it.gov.pagopa.payments.config.VerticalServicesConfig;
 import it.gov.pagopa.payments.utils.CustomizedMapper;
+import it.gov.pagopa.payments.exception.AppException;
+import it.gov.pagopa.payments.exception.AppError;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.ClassRule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.DefaultResourceLoader;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.ResourceLoader;
 import org.springframework.web.client.RestTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -51,7 +49,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.time.Duration;
 import java.util.List;
-
+import javax.xml.xpath.XPathFactory;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -63,10 +61,6 @@ import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 @SpringBootTest
 class SchedulerServiceTest {
 
-  @Autowired private SchedulerService schedulerService;
-
-  @InjectMocks private PartnerService partnerService;
-
   @Mock private ObjectFactory factory;
 
   @Mock private GpdClient gpdClient;
@@ -76,10 +70,11 @@ class SchedulerServiceTest {
   @Mock private RestTemplate restTemplate;
 
   @Mock private DeadLetterService deadLetterService;
-  
+
+  @Mock private ReceiptBlobStore receiptBlobStore;
+
   @Value(value = "${azure.queue.send.invisibilityTime}")
   private Long queueSendInvisibilityTime;
-  private final ObjectFactory factoryUtil = new ObjectFactory();
 
   @Autowired private CustomizedMapper customizedModelMapper;
 
@@ -122,7 +117,8 @@ class SchedulerServiceTest {
                             queueClientConfiguration(),
                             customizedModelMapper,
                             verticalServicesConfig,
-                            restTemplate));
+                            restTemplate,
+                            receiptBlobStore));
 
     var schedService =
     		spy(new SchedulerService(
@@ -146,9 +142,7 @@ class SchedulerServiceTest {
                 anyString(), anyString(), nullable(PaymentOptionModel.class)))
         .thenThrow(e);
 
-    doReturn(
-            MockUtil.readModelFromFile(
-                "gpd/receiptPaymentOption.json", PaymentOptionModelResponse.class))
+    doNothing()
         .when(pService)
         .getReceiptPaymentOptionScheduler(
             anyString(),
@@ -156,7 +150,8 @@ class SchedulerServiceTest {
             anyString(),
             anyBoolean(),
             any(PaymentOptionModel.class),
-            any(ReceiptEntity.class));
+            any(ReceiptEntity.class),
+            anyString());
 
     try {
       CloudStorageAccount cloudStorageAccount =
@@ -255,7 +250,8 @@ class SchedulerServiceTest {
                             queueClientConfiguration(),
                             customizedModelMapper,
                             verticalServicesConfig,
-                            restTemplate));
+                            restTemplate,
+                            receiptBlobStore));
 
     var schedService =
     		spy(new SchedulerService(
@@ -288,7 +284,8 @@ class SchedulerServiceTest {
             anyString(),
             anyBoolean(),
             any(PaymentOptionModel.class),
-            any(ReceiptEntity.class));
+            any(ReceiptEntity.class),
+            anyString());
 
     try {
       CloudStorageAccount cloudStorageAccount =
@@ -387,7 +384,8 @@ class SchedulerServiceTest {
                             queueClientConfiguration(),
                             customizedModelMapper,
                             verticalServicesConfig,
-                            restTemplate));
+                            restTemplate,
+                            receiptBlobStore));
 
     var schedService =
     		spy(new SchedulerService(
@@ -547,7 +545,8 @@ class SchedulerServiceTest {
                 queueClientConfiguration(),
                 customizedModelMapper,
                 verticalServicesConfig,
-                restTemplate));
+                restTemplate,
+                receiptBlobStore));
 
     var schedService =
     		spy(new SchedulerService(
@@ -755,6 +754,166 @@ class SchedulerServiceTest {
 
       assertFalse(
               schedService.checkQueueCountValidity(messageOverLimit));
+  }
+
+  @Test
+  void shouldRetryWhenAppExceptionIsDbError() throws Exception {
+
+    QueueClient queueClient = mock(QueueClient.class);
+    PartnerService pService = mock(PartnerService.class);
+    QueueMessageItem message = mock(QueueMessageItem.class);
+
+    SchedulerService schedService =
+        new SchedulerService(
+            10, 1L, 2L, 10L, 2.0,
+            queueClient, pService, deadLetterService);
+
+    String document = createRetryReceiptXml();
+
+    when(message.getMessageId()).thenReturn("message-id");
+    when(message.getPopReceipt()).thenReturn("pop-receipt");
+    when(message.getDequeueCount()).thenReturn(2L);
+
+    doThrow(new AppException(AppError.DB_ERROR))
+        .when(pService)
+        .getReceiptPaymentOptionScheduler(
+            anyString(),
+            anyString(),
+            anyString(),
+            anyBoolean(),
+            any(PaymentOptionModel.class),
+            any(ReceiptEntity.class),
+            eq(document));
+
+    schedService.handlingXml(
+        document,
+        XPathFactory.newInstance().newXPath(),
+        message);
+
+    verify(queueClient)
+        .updateMessageWithResponse(
+            eq("message-id"),
+            eq("pop-receipt"),
+            eq(document),
+            eq(Duration.ofSeconds(4L)),
+            isNull(),
+            eq(Context.NONE));
+
+    verify(queueClient, never())
+        .deleteMessage(anyString(), anyString());
+
+    verifyNoInteractions(deadLetterService);
+  }
+
+  @Test
+  void shouldNotRetryWhenAppExceptionIsNotDbError() throws Exception {
+
+    QueueClient queueClient = mock(QueueClient.class);
+    PartnerService pService = mock(PartnerService.class);
+    QueueMessageItem message = mock(QueueMessageItem.class);
+
+    SchedulerService schedService =
+        new SchedulerService(
+            10, 1L, 2L, 10L, 2.0,
+            queueClient, pService, deadLetterService);
+
+    String document = createRetryReceiptXml();
+
+    AppException exception =
+        new AppException(
+            AppError.RECEIPT_NOT_FOUND,
+            "12345678901",
+            "123456789012345");
+
+    doThrow(exception)
+        .when(pService)
+        .getReceiptPaymentOptionScheduler(
+            anyString(),
+            anyString(),
+            anyString(),
+            anyBoolean(),
+            any(PaymentOptionModel.class),
+            any(ReceiptEntity.class),
+            eq(document));
+
+    var xpath = XPathFactory.newInstance().newXPath();
+
+    AppException result =
+        assertThrows(
+            AppException.class,
+            () -> schedService.handlingXml(document, xpath, message));
+
+    assertSame(exception, result);
+    assertEquals(AppError.RECEIPT_NOT_FOUND, result.getAppError());
+
+    verifyNoInteractions(queueClient, deadLetterService);
+  }
+
+  @Test
+  void shouldDeleteMessageWhenReceiptIsDuplicated() throws Exception {
+
+    QueueClient queueClient = mock(QueueClient.class);
+    PartnerService pService = mock(PartnerService.class);
+    QueueMessageItem message = mock(QueueMessageItem.class);
+
+    SchedulerService schedService =
+        new SchedulerService(
+            10, 1L, 2L, 10L, 2.0,
+            queueClient, pService, deadLetterService);
+
+    String document = createRetryReceiptXml();
+
+    when(message.getMessageId()).thenReturn("message-id");
+    when(message.getPopReceipt()).thenReturn("pop-receipt");
+
+    doThrow(
+        new PartnerValidationException(
+            PaaErrorEnum.PAA_RECEIPT_DUPLICATA))
+        .when(pService)
+        .getReceiptPaymentOptionScheduler(
+            anyString(),
+            anyString(),
+            anyString(),
+            anyBoolean(),
+            any(PaymentOptionModel.class),
+            any(ReceiptEntity.class),
+            eq(document));
+
+    schedService.handlingXml(
+        document,
+        XPathFactory.newInstance().newXPath(),
+        message);
+
+    verify(queueClient)
+        .deleteMessage("message-id", "pop-receipt");
+
+    verify(queueClient, never())
+        .updateMessageWithResponse(
+            anyString(),
+            anyString(),
+            anyString(),
+            any(Duration.class),
+            isNull(),
+            any(Context.class));
+
+    verifyNoInteractions(deadLetterService);
+  }
+
+  private String createRetryReceiptXml() {
+    return """
+      <receipt>
+        <fiscalCode>12345678901</fiscalCode>
+        <creditorReferenceId>123456789012345</creditorReferenceId>
+        <noticeNumber>311111111122222225</noticeNumber>
+        <paymentDateTime>2026-12-23T10:00:00</paymentDateTime>
+        <receiptId>receipt-id</receiptId>
+        <PSPCompanyName>Test PSP</PSPCompanyName>
+        <paymentMethod>CP</paymentMethod>
+        <fee>1.00</fee>
+        <entityUniqueIdentifierValue>RSSMRA80A01H501U</entityUniqueIdentifierValue>
+        <standIn>false</standIn>
+      </receipt>
+      """;
   }
 
   private TableClient tableClientConfiguration() {

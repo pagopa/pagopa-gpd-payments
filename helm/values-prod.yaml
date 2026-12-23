@@ -4,7 +4,7 @@ microservice-chart:
   fullnameOverride: ""
   image:
     repository: ghcr.io/pagopa/pagopa-gpd-payments
-    tag: "0.13.13-PIDM-2620"
+    tag: "0.13.29-PIDM-2658-receipts-migration-cleanup"
     pullPolicy: Always
   livenessProbe:
     httpGet:
@@ -80,7 +80,7 @@ microservice-chart:
     RETRY_MULTIPLIER: "2"
     CONNECTION_TIMEOUT: "3000"
     LOGGING_LEVEL: "INFO"
-    LOGGING_LEVEL_EXPECTED_RESULT: "DEBUG"
+    LOGGING_LEVEL_EXPECTED_RESULT: "INFO"
     FEIGN_LOG_LEVEL: "BASIC"
     CACHE_SIZE: "1000"
     CACHE_EXPIRATION_TIME: "1d"
@@ -117,6 +117,7 @@ microservice-chart:
     QUEUE_CONNECTION_STRING: "gpd-payments-p-queue-connection-string"
     DEAD_LETTER_STORAGE_CONNECTION_STRING: "gpd-payments-p-queue-connection-string"
     CONFIG_CACHE_EVENTHUB_CONN_STRING: "config-cache-event-hub-connection-string-for-aca-payments-rx"
+    RECEIPTS_BLOB_CONNECTION_STRING: "gpd-payments-p-receipts-blob-connection-string"
   keyvault:
     name: "pagopa-p-gps-kv"
     tenantId: "7788edaf-0346-4068-9d79-c868aed15b3d"
