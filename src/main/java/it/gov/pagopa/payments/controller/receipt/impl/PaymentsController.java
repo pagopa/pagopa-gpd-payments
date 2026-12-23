@@ -10,7 +10,6 @@ import it.gov.pagopa.payments.service.PaymentsService;
 import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.util.ArrayList;
 import java.util.Arrays;
-import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
@@ -18,7 +17,6 @@ import org.springframework.validation.annotation.Validated;
 
 @Controller
 @Validated
-@RequiredArgsConstructor
 public class PaymentsController implements IPaymentsController {
   private static final String ARG_SEGREGATION_CODES = "segregationCodes";
   private static final String ARG_PAGE_NUMBER = "pageNum";
@@ -30,6 +28,13 @@ public class PaymentsController implements IPaymentsController {
 
   private final PaymentsService paymentsService;
   private final ReceiptPayloadReader payloadReader;
+
+  public PaymentsController(
+      PaymentsService paymentsService,
+      ReceiptPayloadReader payloadReader) {
+    this.paymentsService = paymentsService;
+    this.payloadReader = payloadReader;
+  }
 
   @Override
   public ResponseEntity<String> getReceiptByIUV(

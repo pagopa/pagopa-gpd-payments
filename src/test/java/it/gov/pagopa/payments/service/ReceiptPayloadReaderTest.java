@@ -39,15 +39,13 @@ class ReceiptPayloadReaderTest {
 
   @Test
   void legacyEntityReturnsDocumentWithoutTouchingBlob() {
-    ReceiptEntity receipt = entity(CONTENT, null);
-    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
+    assertThat(reader.readDocument(entity(CONTENT, null))).isEqualTo(CONTENT);
     verifyNoInteractions(blobStore);
   }
 
   @Test
   void blankContentHashIsTreatedAsLegacy() {
-    ReceiptEntity receipt = entity(CONTENT, " ");
-    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
+    assertThat(reader.readDocument(entity(CONTENT, " "))).isEqualTo(CONTENT);
     verifyNoInteractions(blobStore);
   }
 
@@ -57,8 +55,7 @@ class ReceiptPayloadReaderTest {
     when(blobStore.download(CF, IUV)).thenReturn(data);
 
     String hash = ReceiptPayloadReader.sha256Hex(data);
-    ReceiptEntity receipt = entity(null, hash);
-    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
+    assertThat(reader.readDocument(entity(null, hash))).isEqualTo(CONTENT);
   }
 
   @Test
@@ -67,8 +64,7 @@ class ReceiptPayloadReaderTest {
     when(blobStore.download(CF, IUV)).thenReturn(data);
 
     String hash = ReceiptPayloadReader.sha256Hex(data).toUpperCase();
-    ReceiptEntity receipt = entity(null, hash);
-    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
+    assertThat(reader.readDocument(entity(null, hash))).isEqualTo(CONTENT);
   }
 
   @Test
@@ -92,6 +88,7 @@ class ReceiptPayloadReaderTest {
   void missingBlobIsPropagatedWithoutLegacyFallback() {
     when(blobStore.download(CF, IUV))
         .thenThrow(new ReceiptBlobNotFoundException(CF, IUV, new RuntimeException()));
+
     ReceiptEntity receipt = entity(CONTENT, "abc");
     assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptBlobNotFoundException.class);
@@ -100,7 +97,6 @@ class ReceiptPayloadReaderTest {
   @Test
   void neitherContentHashNorDocumentThrows() {
     ReceiptEntity receipt = entity(null, null);
-
     assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptInconsistentException.class);
   }

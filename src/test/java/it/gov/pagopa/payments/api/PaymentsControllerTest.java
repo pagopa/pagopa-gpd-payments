@@ -47,7 +47,6 @@ class PaymentsControllerTest {
     paymentsController =
         new PaymentsController(paymentsService, payloadReader);
   }
-
   @ClassRule @Container
   public static GenericContainer<?> azurite =
       new GenericContainer<>(

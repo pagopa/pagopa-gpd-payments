@@ -72,10 +72,10 @@ class RequestLoggingTest {
 
   @Test
   void restSummaryUsesFinalStatusAndOnlyApprovedArguments() throws Exception {
-    PaymentsController target = new PaymentsController(
-        mock(PaymentsService.class),
-        mock(ReceiptPayloadReader.class)
-    );
+    PaymentsController target =
+        new PaymentsController(
+            mock(PaymentsService.class),
+            mock(ReceiptPayloadReader.class));
 
     PaymentsController controller = proxy(target);
     request.addHeader(HEADER_REQUEST_ID, "request-123");
