@@ -1,5 +1,7 @@
 package it.gov.pagopa.backfill;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,7 +30,9 @@ class ReceiptBackfillSeederIT {
 
   @Test
   void seedReceipts() {
-    seeder.cleanupTestReceipts();
-    seeder.seed();
+    assertDoesNotThrow(() -> {
+      seeder.cleanupTestReceipts();
+      seeder.seed();
+    });
   }
 }
