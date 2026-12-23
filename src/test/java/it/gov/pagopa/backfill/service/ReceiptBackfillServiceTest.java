@@ -33,6 +33,7 @@ import it.gov.pagopa.payments.service.ReceiptBlobStore;
 import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -609,16 +610,17 @@ class ReceiptBackfillServiceTest {
   void shouldResumeFromCheckpoint() {
 
     BackfillCheckpoint checkpoint =
-        new BackfillCheckpoint(
-            "token-page-2",
-            100,
-            90,
-            5,
-            2,
-            1,
-            2,
-            BackfillStatus.IN_PROGRESS,
-            OffsetDateTime.now());
+        BackfillCheckpoint.builder()
+            .continuationToken("token-page-2")
+            .scanned(100)
+            .migrated(90)
+            .alreadyMigrated(5)
+            .inconsistent(2)
+            .hashMismatch(1)
+            .failed(2)
+            .status(BackfillStatus.IN_PROGRESS)
+            .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+            .build();
 
     PagedIterable<TableEntity> pagedIterable =
         mock(PagedIterable.class);
@@ -663,16 +665,17 @@ class ReceiptBackfillServiceTest {
   void shouldNotRunAgainWhenCheckpointIsCompleted() {
 
     BackfillCheckpoint checkpoint =
-        new BackfillCheckpoint(
-            null,
-            1000,
-            900,
-            50,
-            20,
-            10,
-            20,
-            BackfillStatus.COMPLETED,
-            OffsetDateTime.now());
+        BackfillCheckpoint.builder()
+            .continuationToken(null)
+            .scanned(1000)
+            .migrated(900)
+            .alreadyMigrated(50)
+            .inconsistent(20)
+            .hashMismatch(10)
+            .failed(20)
+            .status(BackfillStatus.COMPLETED)
+            .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+            .build();
 
     when(checkpointStore.load(false))
         .thenReturn(Optional.of(checkpoint));
@@ -1102,17 +1105,18 @@ class ReceiptBackfillServiceTest {
     previousStats.add(1000, 400, 600, true);
 
     BackfillCheckpoint checkpoint =
-        new BackfillCheckpoint(
-            "token-page-2",
-            1,
-            1,
-            0,
-            0,
-            0,
-            0,
-            BackfillStatus.IN_PROGRESS,
-            OffsetDateTime.now(),
-            Map.of(ORGANIZATION_CF, previousStats));
+        BackfillCheckpoint.builder()
+            .continuationToken("token-page-2")
+            .scanned(1)
+            .migrated(1)
+            .alreadyMigrated(0)
+            .inconsistent(0)
+            .hashMismatch(0)
+            .failed(0)
+            .status(BackfillStatus.IN_PROGRESS)
+            .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+            .statsByCf(Map.of(ORGANIZATION_CF, previousStats))
+            .build();
 
     TableEntity entity =
         new TableEntity(ORGANIZATION_CF, IUV)
@@ -1190,16 +1194,17 @@ class ReceiptBackfillServiceTest {
   void shouldRejectLegacyDryRunCheckpointWithoutSizeStats() {
 
     BackfillCheckpoint checkpoint =
-        new BackfillCheckpoint(
-            "token-page-2",
-            100,
-            100,
-            0,
-            0,
-            0,
-            0,
-            BackfillStatus.IN_PROGRESS,
-            OffsetDateTime.now());
+        BackfillCheckpoint.builder()
+            .continuationToken("token-page-2")
+            .scanned(100)
+            .migrated(100)
+            .alreadyMigrated(0)
+            .inconsistent(0)
+            .hashMismatch(0)
+            .failed(0)
+            .status(BackfillStatus.IN_PROGRESS)
+            .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+            .build();
 
     when(checkpointStore.load(true))
         .thenReturn(Optional.of(checkpoint));

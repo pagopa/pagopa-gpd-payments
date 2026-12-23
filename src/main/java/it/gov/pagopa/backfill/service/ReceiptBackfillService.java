@@ -20,6 +20,7 @@ import it.gov.pagopa.payments.service.ReceiptBlobStore;
 import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -31,6 +32,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class ReceiptBackfillService {
 
+  private static final String RECEIPT_LOG_CONTEXT =
+      "organizationFiscalCode={}, iuv={}";
   private static final String DOCUMENT_PROPERTY = "document";
   private static final String CONTENT_HASH_PROPERTY = "contentHash";
 
@@ -65,15 +68,12 @@ public class ReceiptBackfillService {
     String organizationFiscalCode = entity.getPartitionKey();
     String iuv = entity.getRowKey();
 
-    Object documentProperty =
-        entity.getProperty(DOCUMENT_PROPERTY);
-
-    Object contentHashProperty =
-        entity.getProperty(CONTENT_HASH_PROPERTY);
+    Object documentProperty = entity.getProperty(DOCUMENT_PROPERTY);
+    Object contentHashProperty = entity.getProperty(CONTENT_HASH_PROPERTY);
 
     if (documentProperty == null && contentHashProperty != null) {
       log.debug(
-          "Receipt already migrated. organizationFiscalCode={}, iuv={}",
+          "Receipt already migrated. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv);
 
@@ -83,7 +83,7 @@ public class ReceiptBackfillService {
     if (documentProperty == null) {
       log.error(
           "Inconsistent receipt. Missing document and contentHash. "
-              + "organizationFiscalCode={}, iuv={}",
+          + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv);
 
@@ -91,55 +91,26 @@ public class ReceiptBackfillService {
     }
 
     byte[] document =
-        documentProperty
-            .toString()
-            .getBytes(StandardCharsets.UTF_8);
+        documentProperty.toString().getBytes(StandardCharsets.UTF_8);
 
-    String expectedHash =
-        ReceiptPayloadReader.sha256Hex(document);
+    String expectedHash = ReceiptPayloadReader.sha256Hex(document);
 
     try {
 
-      boolean blobAlreadyExists = false;
-
-      try {
-        receiptBlobStore.upload(
-            organizationFiscalCode,
-            iuv,
-            document,
-            false);
-
-      } catch (BlobStorageException e) {
-
-        if (e.getStatusCode() == 409
-            && e.getErrorCode() == BlobErrorCode.BLOB_ALREADY_EXISTS) {
-
-          blobAlreadyExists = true;
-
-          log.warn(
-              "Receipt Blob already exists, verifying content. "
-              + "organizationFiscalCode={}, iuv={}",
-              organizationFiscalCode,
-              iuv);
-
-        } else {
-          throw e;
-        }
-      }
+      boolean blobAlreadyExists =
+          uploadReceiptBlob(organizationFiscalCode, iuv, document);
 
       if (blobAlreadyExists) {
 
         byte[] storedDocument =
-            receiptBlobStore.download(
-                organizationFiscalCode,
-                iuv);
+            receiptBlobStore.download(organizationFiscalCode, iuv);
 
         String actualHash =
             ReceiptPayloadReader.sha256Hex(storedDocument);
 
         if (!expectedHash.equals(actualHash)) {
           log.error(
-              "Receipt Blob hash mismatch. organizationFiscalCode={}, iuv={}",
+              "Receipt Blob hash mismatch. " + RECEIPT_LOG_CONTEXT,
               organizationFiscalCode,
               iuv);
 
@@ -149,9 +120,7 @@ public class ReceiptBackfillService {
 
       entity.getProperties().remove(DOCUMENT_PROPERTY);
 
-      entity.addProperty(
-          CONTENT_HASH_PROPERTY,
-          expectedHash);
+      entity.addProperty(CONTENT_HASH_PROPERTY, expectedHash);
 
       tableClient.updateEntityWithResponse(
           entity,
@@ -161,7 +130,7 @@ public class ReceiptBackfillService {
           null);
 
       log.info(
-          "Receipt migrated successfully. organizationFiscalCode={}, iuv={}",
+          "Receipt migrated successfully. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv);
 
@@ -174,7 +143,7 @@ public class ReceiptBackfillService {
 
         log.warn(
             "Receipt changed during migration, will be retried. "
-                + "organizationFiscalCode={}, iuv={}",
+            + RECEIPT_LOG_CONTEXT,
             organizationFiscalCode,
             iuv);
 
@@ -182,7 +151,7 @@ public class ReceiptBackfillService {
       }
 
       log.error(
-          "Table error migrating receipt. organizationFiscalCode={}, iuv={}",
+          "Table error migrating receipt. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv,
           e);
@@ -192,7 +161,7 @@ public class ReceiptBackfillService {
     } catch (Exception e) {
 
       log.error(
-          "Error migrating receipt. organizationFiscalCode={}, iuv={}",
+          "Error migrating receipt. " + RECEIPT_LOG_CONTEXT,
           organizationFiscalCode,
           iuv,
           e);
@@ -201,6 +170,32 @@ public class ReceiptBackfillService {
     }
   }
 
+  private boolean uploadReceiptBlob(
+      String organizationFiscalCode, String iuv, byte[] document) {
+
+    try {
+      receiptBlobStore.upload(
+          organizationFiscalCode, iuv, document, false);
+
+      return false;
+
+    } catch (BlobStorageException e) {
+      if (e.getStatusCode() != 409
+          || e.getErrorCode() != BlobErrorCode.BLOB_ALREADY_EXISTS) {
+        throw e;
+      }
+
+      log.warn(
+          "Receipt Blob already exists, verifying content. "
+          + RECEIPT_LOG_CONTEXT,
+          organizationFiscalCode,
+          iuv);
+
+      return true;
+    }
+  }
+
+
   public MigrationSummary migrateAll(boolean dryRun) {
     log.info(
         "Starting receipt backfill. dryRun={}",
@@ -208,16 +203,8 @@ public class ReceiptBackfillService {
 
     Optional<BackfillCheckpoint> existingCheckpoint =
         checkpointStore.load(dryRun);
-    if (dryRun
-        && existingCheckpoint.isPresent()
-        && existingCheckpoint.get().getStatus() != BackfillStatus.COMPLETED
-        && existingCheckpoint.get().getScanned() > 0
-        && existingCheckpoint.get().getStatsByCf() == null) {
 
-      throw new IllegalStateException(
-          "Existing dry-run checkpoint does not contain size statistics. "
-          + "A new dry-run is required to calculate complete size totals.");
-    }
+    validateDryRunCheckpoint(dryRun, existingCheckpoint.orElse(null));
 
     if (existingCheckpoint.isPresent()
         && existingCheckpoint.get().getStatus()
@@ -285,17 +272,18 @@ public class ReceiptBackfillService {
               : BackfillStatus.IN_PROGRESS;
 
       BackfillCheckpoint checkpoint =
-          new BackfillCheckpoint(
-              nextContinuationToken,
-              summary.getScanned(),
-              summary.getMigrated(),
-              summary.getAlreadyMigrated(),
-              summary.getInconsistent(),
-              summary.getHashMismatch(),
-              summary.getFailed(),
-              status,
-              OffsetDateTime.now(),
-              dryRun ? copySizeStats(statsByCf) : null);
+          BackfillCheckpoint.builder()
+              .continuationToken(nextContinuationToken)
+              .scanned(summary.getScanned())
+              .migrated(summary.getMigrated())
+              .alreadyMigrated(summary.getAlreadyMigrated())
+              .inconsistent(summary.getInconsistent())
+              .hashMismatch(summary.getHashMismatch())
+              .failed(summary.getFailed())
+              .status(status)
+              .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+              .statsByCf(dryRun ? copySizeStats(statsByCf) : null)
+              .build();
 
       checkpointStore.save(
           checkpoint,
@@ -400,8 +388,7 @@ public class ReceiptBackfillService {
             dryRun);
 
         log.warn(
-            "Inconsistent receipt persisted. "
-                + "organizationFiscalCode={}, iuv={}",
+            "Inconsistent receipt persisted. " + RECEIPT_LOG_CONTEXT,
             entity.getPartitionKey(),
             entity.getRowKey());
       }
@@ -520,5 +507,19 @@ public class ReceiptBackfillService {
     });
 
     return copy;
+  }
+
+  private void validateDryRunCheckpoint(
+      boolean dryRun, BackfillCheckpoint checkpoint) {
+
+    if (dryRun
+        && checkpoint != null
+        && checkpoint.getStatus() != BackfillStatus.COMPLETED
+        && checkpoint.getScanned() > 0
+        && checkpoint.getStatsByCf() == null) {
+      throw new IllegalStateException(
+          "Existing dry-run checkpoint does not contain size statistics. "
+          + "A new dry-run is required to calculate complete size totals.");
+    }
   }
 }

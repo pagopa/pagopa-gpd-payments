@@ -260,17 +260,18 @@ class BlobBackfillCheckpointStoreTest {
     stats.add(200, 200, 0, false);
 
     BackfillCheckpoint checkpoint =
-        new BackfillCheckpoint(
-            "token-page-2",
-            2,
-            1,
-            1,
-            0,
-            0,
-            0,
-            BackfillStatus.IN_PROGRESS,
-            OffsetDateTime.parse("2026-10-30T16:00:00Z"),
-            Map.of("80007580279", stats));
+        BackfillCheckpoint.builder()
+            .continuationToken("token-page-2")
+            .scanned(2)
+            .migrated(1)
+            .alreadyMigrated(1)
+            .inconsistent(0)
+            .hashMismatch(0)
+            .failed(0)
+            .status(BackfillStatus.IN_PROGRESS)
+            .updatedAt(OffsetDateTime.parse("2026-10-30T16:00:00Z"))
+            .statsByCf(Map.of("80007580279", stats))
+            .build();
 
     checkpointStore.save(checkpoint, true);
 
@@ -348,16 +349,16 @@ class BlobBackfillCheckpointStoreTest {
   }
 
   private BackfillCheckpoint createCheckpoint() {
-
-    return new BackfillCheckpoint(
-        "token-page-2",
-        100,
-        90,
-        5,
-        2,
-        1,
-        2,
-        BackfillStatus.IN_PROGRESS,
-        OffsetDateTime.parse("2026-10-30T16:00:00Z"));
+    return BackfillCheckpoint.builder()
+        .continuationToken("token-page-2")
+        .scanned(100)
+        .migrated(90)
+        .alreadyMigrated(5)
+        .inconsistent(2)
+        .hashMismatch(1)
+        .failed(2)
+        .status(BackfillStatus.IN_PROGRESS)
+        .updatedAt(OffsetDateTime.parse("2026-10-30T16:00:00Z"))
+        .build();
   }
 }
