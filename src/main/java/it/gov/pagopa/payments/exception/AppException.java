@@ -18,6 +18,8 @@ public class AppException extends RuntimeException {
   /** generated serialVersionUID */
   private static final long serialVersionUID = -2887745935671875027L;
 
+  private final AppError appError;
+
   /** title returned to the response when this exception occurred */
   private final String title;
 
@@ -32,6 +34,7 @@ public class AppException extends RuntimeException {
    */
   public AppException(@NotNull AppError appError, Object... args) {
     super(formatDetails(appError, args));
+    this.appError = appError;
     this.httpStatus = appError.httpStatus;
     this.title = appError.title;
   }

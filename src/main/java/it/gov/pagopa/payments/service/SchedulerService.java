@@ -1,6 +1,7 @@
 package it.gov.pagopa.payments.service;
 
 import com.azure.core.util.Context;
+import com.azure.storage.blob.models.BlobStorageException;
 import com.azure.storage.queue.QueueClient;
 import com.azure.storage.queue.models.QueueMessageItem;
 import com.microsoft.azure.storage.StorageException;
@@ -147,8 +148,12 @@ public class SchedulerService {
                     body,
                     receiptEntity);
             queueClient.deleteMessage(queueMessageItem.getMessageId(), queueMessageItem.getPopReceipt());
-        } catch (FeignException | URISyntaxException | InvalidKeyException | StorageException e) {
+        }  catch (FeignException | URISyntaxException | InvalidKeyException | StorageException | BlobStorageException | AppException e) {
 
+            if (e instanceof AppException appException
+                && appException.getAppError() != AppError.DB_ERROR) {
+              throw appException;
+            }
             long retryDelay =
                     calculateRetryVisibilityTimeout(
                             queueMessageItem.getDequeueCount());
