@@ -71,7 +71,8 @@ class ReceiptPayloadReaderTest {
   void hashMismatchThrows() {
     when(blobStore.download(CF, IUV)).thenReturn(CONTENT.getBytes(StandardCharsets.UTF_8));
 
-    assertThatThrownBy(() -> reader.readDocument(entity(null, "deadbeef")))
+    ReceiptEntity receipt = entity(null, "deadbeef");
+    assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptHashMismatchException.class);
   }
 
@@ -79,8 +80,8 @@ class ReceiptPayloadReaderTest {
   void hashMismatchIsIgnoredWhenVerificationDisabled() {
     reader = new ReceiptPayloadReader(blobStore, false, new SimpleMeterRegistry());
     when(blobStore.download(CF, IUV)).thenReturn(CONTENT.getBytes(StandardCharsets.UTF_8));
-
-    assertThat(reader.readDocument(entity(null, "deadbeef"))).isEqualTo(CONTENT);
+    ReceiptEntity receipt = entity(null, "deadbeef");
+    assertThat(reader.readDocument(receipt)).isEqualTo(CONTENT);
   }
 
   @Test
@@ -88,14 +89,15 @@ class ReceiptPayloadReaderTest {
     when(blobStore.download(CF, IUV))
         .thenThrow(new ReceiptBlobNotFoundException(CF, IUV, new RuntimeException()));
 
-    // anche se l'entity avesse ancora il document, con contentHash il blob è la fonte
-    assertThatThrownBy(() -> reader.readDocument(entity(CONTENT, "abc")))
+    ReceiptEntity receipt = entity(CONTENT, "abc");
+    assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptBlobNotFoundException.class);
   }
 
   @Test
   void neitherContentHashNorDocumentThrows() {
-    assertThatThrownBy(() -> reader.readDocument(entity(null, null)))
+    ReceiptEntity receipt = entity(null, null);
+    assertThatThrownBy(() -> reader.readDocument(receipt))
         .isInstanceOf(ReceiptInconsistentException.class);
   }
 }
