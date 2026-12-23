@@ -5,6 +5,7 @@ import com.azure.data.tables.TableClient;
 import com.azure.data.tables.models.TableEntity;
 import com.azure.data.tables.models.TableErrorCode;
 import com.azure.data.tables.models.TableServiceException;
+import com.azure.storage.blob.models.BlobStorageException;
 import com.azure.storage.queue.QueueClient;
 import com.microsoft.azure.storage.StorageException;
 import feign.FeignException;
@@ -16,6 +17,7 @@ import it.gov.pagopa.payments.endpoints.validation.exceptions.PartnerValidationE
 import it.gov.pagopa.payments.entity.ReceiptEntity;
 import it.gov.pagopa.payments.exception.AppError;
 import it.gov.pagopa.payments.exception.AppException;
+import it.gov.pagopa.payments.mapper.ConvertReceiptEntityToTableEntity;
 import it.gov.pagopa.payments.mapper.ConvertTableEntityToReceiptEntity;
 import it.gov.pagopa.payments.model.*;
 import it.gov.pagopa.payments.model.client.cache.ConfigCacheData;
@@ -27,6 +29,7 @@ import it.gov.pagopa.payments.utils.Validator;
 import java.io.StringWriter;
 import java.math.BigDecimal;
 import java.net.URISyntaxException;
+import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.time.Duration;
 import java.time.Instant;
@@ -63,14 +66,6 @@ public class PartnerService {
 
   public static final String TEXT_XML_NODE = "#text";
 
-  public static final String DEBTOR_PROPERTY = "debtor";
-
-  public static final String DOCUMENT_PROPERTY = "document";
-
-  public static final String STATUS_PROPERTY = "status";
-
-  public static final String PAYMENT_DATE_PROPERTY = "paymentDate";
-
   public static final String IBAN_APPOGGIO_KEY = "IBANAPPOGGIO";
 
   public static final String SERVICE_TYPE_ACA = "ACA";
@@ -98,6 +93,11 @@ public class PartnerService {
   // PaaErrorEnum.java fault codes subset
   private final List<String> suppressedErrorsValues;
 
+  private final ReceiptBlobStore receiptBlobStore;
+
+  private final boolean blobWriteEnabled;
+
+
   public PartnerService(
       @Value(value = "${azure.queue.send.invisibilityTime}") Long queueSendInvisibilityTime,
       @Value(value = "${suppressedErrors.stations}") List<String> stationsWithSuppressedErrors,
@@ -108,7 +108,9 @@ public class PartnerService {
       QueueClient queueClient,
       CustomizedMapper customizedModelMapper,
       VerticalServicesConfig verticalServicesConfig,
-      RestTemplate restTemplate) {
+      RestTemplate restTemplate,
+      ReceiptBlobStore receiptBlobStore,
+      @Value(value = "${receipts.blob.write-enabled:false}") boolean blobWriteEnabled) {
     this.queueSendInvisibilityTime = queueSendInvisibilityTime;
     this.factory = factory;
     this.gpdClient = gpdClient;
@@ -119,6 +121,8 @@ public class PartnerService {
     this.customizedModelMapper = customizedModelMapper;
     this.stationsWithSuppressedErrors = stationsWithSuppressedErrors;
     this.suppressedErrorsValues = suppressedErrorsValues;
+    this.receiptBlobStore = receiptBlobStore;
+    this.blobWriteEnabled = blobWriteEnabled;
   }
 
   @Transactional(readOnly = true)
@@ -626,8 +630,21 @@ public class PartnerService {
   private void saveReceipt(ReceiptEntity receiptEntity)
       throws InvalidKeyException, URISyntaxException, StorageException {
     try {
-      TableEntity tableEntity = getTableEntity(receiptEntity);
-      tableClient.createEntity(tableEntity);
+      if (blobWriteEnabled) {
+        log.info("[saveReceipt] saving receipt on blob storage [organizationFiscalCode={}, iuv={}]",
+            receiptEntity.getOrganizationFiscalCode(),
+            receiptEntity.getIuv());
+        saveReceiptWithBlob(receiptEntity);
+      } else {
+        log.info("[saveReceipt] saving receipt on table storage [organizationFiscalCode={}, iuv={}]",
+            receiptEntity.getOrganizationFiscalCode(),
+            receiptEntity.getIuv());
+        TableEntity tableEntity =
+            ConvertReceiptEntityToTableEntity.convertReceiptToTableEntity(
+                receiptEntity);
+        tableClient.createEntity(tableEntity);
+      }
+
     } catch (TableServiceException e) {
       if (e.getValue().getErrorCode() == TableErrorCode.ENTITY_ALREADY_EXISTS) {
         throw new PartnerValidationException(PaaErrorEnum.PAA_RECEIPT_DUPLICATA);
@@ -637,16 +654,24 @@ public class PartnerService {
     }
   }
 
-  private static TableEntity getTableEntity(ReceiptEntity receiptEntity) {
+  private void saveReceiptWithBlob(ReceiptEntity receiptEntity) {
+
+    byte[] document =
+        receiptEntity.getDocument().getBytes(StandardCharsets.UTF_8);
+
+    String contentHash =
+        ReceiptPayloadReader.sha256Hex(document);
+
+    receiptBlobStore.upload(
+        receiptEntity.getOrganizationFiscalCode(),
+        receiptEntity.getIuv(),
+        document);
+
     TableEntity tableEntity =
-        new TableEntity(receiptEntity.getOrganizationFiscalCode(), receiptEntity.getIuv());
-    Map<String, Object> properties = new HashMap<>();
-    properties.put(DEBTOR_PROPERTY, receiptEntity.getDebtor());
-    properties.put(DOCUMENT_PROPERTY, receiptEntity.getDocument());
-    properties.put(STATUS_PROPERTY, receiptEntity.getStatus());
-    properties.put(PAYMENT_DATE_PROPERTY, receiptEntity.getPaymentDateTime());
-    tableEntity.setProperties(properties);
-    return tableEntity;
+        ConvertReceiptEntityToTableEntity.convertReceiptToTableEntity(
+            receiptEntity, contentHash);
+
+    tableClient.createEntity(tableEntity);
   }
 
   private ReceiptEntity getReceipt(String organizationFiscalCode, String iuv)
@@ -881,7 +906,22 @@ public class PartnerService {
           null,
           Context.NONE);
       throw new PartnerValidationException(PaaErrorEnum.PAA_SEMANTICA);
-    } catch (StorageException e) {
+    } catch (BlobStorageException e) {
+      log.error(
+          "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: Blob Storage exception [noticeNumber={}]",
+          noticeNumber,
+          e);
+
+      queueClient.sendMessageWithResponse(
+          receiptEntity.getDocument(),
+          Duration.ofSeconds(queueSendInvisibilityTime),
+          null,
+          null,
+          Context.NONE);
+
+      throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
+
+    }  catch (StorageException e) {
       log.error(
           "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: Storage exception [noticeNumber={}]",
           noticeNumber,
@@ -892,6 +932,27 @@ public class PartnerService {
           null,
           null,
           Context.NONE);
+      throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
+    } catch (AppException e) {
+      if (e.getAppError() == AppError.DB_ERROR) {
+        log.error(
+            "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: DB exception [noticeNumber={}]",
+            noticeNumber,
+            e);
+
+        queueClient.sendMessageWithResponse(
+            receiptEntity.getDocument(),
+            Duration.ofSeconds(queueSendInvisibilityTime),
+            null,
+            null,
+            Context.NONE);
+      } else {
+        log.error(
+            "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: Generic Error [noticeNumber={}]",
+            noticeNumber,
+            e);
+      }
+
       throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
     } catch (PartnerValidationException e) {
       // { PAA_RECEIPT_DUPLICATA, PAA_PAGAMENTO_SCONOSCIUTO }
@@ -929,10 +990,7 @@ public class PartnerService {
       paymentOption = gpdClient.sendPaymentOptionReceipt(organizationFiscalCode, noticeNumber, body);
 
       // To exclude receipts from being saved, it is necessary to know if a PD is not ACA.
-      boolean isNotACA = true; // default GPD -> it isn't ACA
-      if(paymentOption.getServiceType() != null) {
-        isNotACA = !paymentOption.getServiceType().equals(SERVICE_TYPE_ACA);
-      }
+      boolean isNotACA = !SERVICE_TYPE_ACA.equals(paymentOption.getServiceType());
 
       // Saving the receipt if the PaymentOption is in the PO_PAID status and service type isn't ACA,
       // includes all other service types ie GPD, WISP. ACA receipts are saved only if they are stand-in payments.
@@ -947,20 +1005,19 @@ public class PartnerService {
             noticeNumber);
         boolean receiptNotFoundInStorage = this.getReceipt(organizationFiscalCode, creditorReferenceId) == null;
 
-        boolean isNotACA = true; // default GPD -> it isn't ACA
-        if(paymentOption.getServiceType() != null) {
-          isNotACA = !paymentOption.getServiceType().equals(SERVICE_TYPE_ACA);
-        }
+        boolean isNotACA = !SERVICE_TYPE_ACA.equals(paymentOption.getServiceType());
 
         if (receiptNotFoundInStorage && (isNotACA || isStandIn)) {
           // if receipt is not found, or it's a {GPD,WISP} payment, or it's an ACA payments paid in stand-in,
           // the receipt will be saved in the storage with the PAID status.
           this.saveReceipt(receiptEntity);
         }
+      } catch (BlobStorageException | StorageException | AppException ex) {
+        throw ex;
       } catch (Exception ex) {
         log.error(
             "[getReceiptPaymentOption] GPD Generic Error [noticeNumber={}] during receipt status"
-                + " save",
+            + " save",
             noticeNumber,
             ex);
       }
