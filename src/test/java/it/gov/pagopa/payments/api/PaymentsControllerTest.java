@@ -24,6 +24,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import static org.mockito.Mockito.inOrder;
+import org.mockito.InOrder;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentsControllerTest {
@@ -70,11 +72,13 @@ class PaymentsControllerTest {
     assertEquals(HttpStatus.OK, res.getStatusCode());
     assertEquals("<xml/>", res.getBody());
 
-    verify(paymentsService)
+    InOrder inOrder = inOrder(paymentsService, payloadReader);
+
+    inOrder.verify(paymentsService)
         .validateSegregationCodes(
             cf, iuv, new ArrayList<>(Arrays.asList("12", "02")));
 
-    verify(payloadReader).readDocument(cf, iuv);
+    inOrder.verify(payloadReader).readDocument(cf, iuv);
   }
 
   @Test
@@ -96,6 +100,7 @@ class PaymentsControllerTest {
         .validateSegregationCodes(cf, iuv, null);
 
     verify(payloadReader).readDocument(cf, iuv);
+    assertEquals(AppError.RECEIPT_NOT_FOUND, exception.getAppError());
   }
 
   /** GET RECEIPTS */
@@ -161,12 +166,15 @@ class PaymentsControllerTest {
             isNull(),
             isNull());
 
-    try {
-      paymentsController.getOrganizationReceipts(
-          "77777777777", 0, 20, null, null, null, null, null, null);
-    } catch (AppException e) {
-      assertEquals(HttpStatus.NOT_FOUND, e.getHttpStatus());
-    }
+    AppException exception = assertThrows(
+        AppException.class,
+        () -> paymentsController.getOrganizationReceipts(
+            "77777777777", 0, 20, null, null, null, null, null, null));
+
+    assertEquals(HttpStatus.NOT_FOUND, exception.getHttpStatus());
+    assertEquals(AppError.RECEIPTS_NOT_FOUND, exception.getAppError());
+
+    verifyNoInteractions(payloadReader);
   }
 
   @Test
@@ -339,6 +347,8 @@ class PaymentsControllerTest {
     assertEquals(HttpStatus.FORBIDDEN, exception.getHttpStatus());
 
     verifyNoInteractions(payloadReader);
+
+    assertEquals(AppError.FORBIDDEN_SEGREGATION_CODE, exception.getAppError());
   }
 
   @Test
@@ -361,6 +371,9 @@ class PaymentsControllerTest {
         .validateSegregationCodes(cf, iuv, null);
 
     verify(payloadReader).readDocument(cf, iuv);
+
+    assertEquals(AppError.DB_ERROR, exception.getAppError());
+
   }
 
 }
