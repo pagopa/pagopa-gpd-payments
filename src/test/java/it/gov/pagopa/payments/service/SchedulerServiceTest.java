@@ -29,15 +29,11 @@ import org.junit.ClassRule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.core.io.DefaultResourceLoader;
-import org.springframework.core.io.Resource;
-import org.springframework.core.io.ResourceLoader;
 import org.springframework.web.client.RestTemplate;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -62,10 +58,6 @@ import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 @Slf4j
 @SpringBootTest
 class SchedulerServiceTest {
-
-  @Autowired private SchedulerService schedulerService;
-
-  @InjectMocks private PartnerService partnerService;
 
   @Mock private ObjectFactory factory;
 
