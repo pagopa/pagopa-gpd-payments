@@ -5,8 +5,6 @@ import it.gov.pagopa.backfill.model.BackfillMetricsReport;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
-
 @Component
 public class BlobBackfillMetricsStore {
 
