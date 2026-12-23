@@ -209,21 +209,4 @@ public class ErrorHandler extends ResponseEntityExceptionHandler {
             .build();
     return new ResponseEntity<>(errorResponse, HttpStatus.BAD_REQUEST);
   }
-
-  @ExceptionHandler({
-    ReceiptBlobNotFoundException.class,
-    ReceiptHashMismatchException.class,
-    ReceiptInconsistentException.class
-  })
-  public ResponseEntity<ProblemJson> handleReceiptStorageException(
-      final RuntimeException ex, final WebRequest request) {
-    log.error("Receipt document unavailable or inconsistent: ", ex);
-    var errorResponse =
-        ProblemJson.builder()
-            .status(HttpStatus.INTERNAL_SERVER_ERROR.value())
-            .title(INTERNAL_SERVER_ERROR)
-            .detail("The receipt document is not available.")
-            .build();
-    return new ResponseEntity<>(errorResponse, HttpStatus.INTERNAL_SERVER_ERROR);
-  }
 }
