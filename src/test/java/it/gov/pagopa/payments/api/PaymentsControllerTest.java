@@ -19,9 +19,9 @@ import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.util.ArrayList;
 import java.util.Arrays;
 import org.junit.ClassRule;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,11 +37,16 @@ import org.testcontainers.utility.DockerImageName;
 @ExtendWith(MockitoExtension.class)
 class PaymentsControllerTest {
 
-  @InjectMocks private PaymentsController paymentsController;
+  private PaymentsController paymentsController;
 
   @Mock private PaymentsService paymentsService;
   @Mock private ReceiptPayloadReader payloadReader;
 
+  @BeforeEach
+  void setUp() {
+    paymentsController =
+        new PaymentsController(paymentsService, payloadReader);
+  }
   @ClassRule @Container
   public static GenericContainer<?> azurite =
       new GenericContainer<>(
