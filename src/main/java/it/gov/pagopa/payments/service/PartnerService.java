@@ -17,6 +17,7 @@ import it.gov.pagopa.payments.endpoints.validation.exceptions.PartnerValidationE
 import it.gov.pagopa.payments.entity.ReceiptEntity;
 import it.gov.pagopa.payments.exception.AppError;
 import it.gov.pagopa.payments.exception.AppException;
+import it.gov.pagopa.payments.mapper.ConvertReceiptEntityToTableEntity;
 import it.gov.pagopa.payments.model.*;
 import it.gov.pagopa.payments.model.client.cache.ConfigCacheData;
 import it.gov.pagopa.payments.model.client.cache.MaintenanceStation;
@@ -63,12 +64,6 @@ import org.springframework.web.client.RestTemplate;
 public class PartnerService {
 
   public static final String TEXT_XML_NODE = "#text";
-
-  public static final String DEBTOR_PROPERTY = "debtor";
-
-  public static final String STATUS_PROPERTY = "status";
-
-  public static final String PAYMENT_DATE_PROPERTY = "paymentDate";
 
   public static final String IBAN_APPOGGIO_KEY = "IBANAPPOGGIO";
 
@@ -637,7 +632,7 @@ public class PartnerService {
           document);
     try {
       TableEntity tableEntity =
-          getTableEntity(receiptEntity);
+          ConvertReceiptEntityToTableEntity.convertReceiptToTableEntity(receiptEntity);
 
       tableClient.createEntity(tableEntity);
 
@@ -649,15 +644,6 @@ public class PartnerService {
       log.error(DBERROR, e);
       throw e;
     }
-  }
-
-  private static TableEntity getTableEntity(ReceiptEntity receiptEntity) {
-    return new TableEntity(
-        receiptEntity.getOrganizationFiscalCode(),
-        receiptEntity.getIuv())
-        .addProperty(DEBTOR_PROPERTY, receiptEntity.getDebtor())
-        .addProperty(STATUS_PROPERTY, receiptEntity.getStatus())
-        .addProperty(PAYMENT_DATE_PROPERTY, receiptEntity.getPaymentDateTime());
   }
 
   private boolean receiptExists(String organizationFiscalCode, String iuv) {
