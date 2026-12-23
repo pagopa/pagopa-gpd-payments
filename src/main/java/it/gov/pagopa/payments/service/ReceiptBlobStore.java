@@ -4,9 +4,7 @@ import com.azure.storage.blob.BlobClient;
 import com.azure.storage.blob.BlobContainerClient;
 import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobStorageException;
-import it.gov.pagopa.payments.endpoints.validation.exceptions.PartnerValidationException;
 import it.gov.pagopa.payments.exception.ReceiptBlobNotFoundException;
-import it.gov.pagopa.payments.model.PaaErrorEnum;
 import java.io.ByteArrayInputStream;
 import java.util.Arrays;
 import lombok.extern.slf4j.Slf4j;
@@ -63,8 +61,7 @@ public class ReceiptBlobStore {
           blobClient.downloadContent().toBytes();
 
       if (!Arrays.equals(existingContent, content)) {
-        throw new PartnerValidationException(
-            PaaErrorEnum.PAA_RECEIPT_DUPLICATA);
+        throw e;
       }
 
       log.debug(

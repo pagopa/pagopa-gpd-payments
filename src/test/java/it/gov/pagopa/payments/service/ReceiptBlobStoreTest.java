@@ -2,25 +2,24 @@ package it.gov.pagopa.payments.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.azure.core.util.BinaryData;
 import com.azure.storage.blob.BlobClient;
 import com.azure.storage.blob.BlobContainerClient;
+import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobStorageException;
-import it.gov.pagopa.payments.endpoints.validation.exceptions.PartnerValidationException;
 import it.gov.pagopa.payments.exception.ReceiptBlobNotFoundException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.never;
-
-import com.azure.storage.blob.models.BlobErrorCode;
-import java.io.InputStream;
 
 class ReceiptBlobStoreTest {
 
@@ -124,7 +123,7 @@ class ReceiptBlobStoreTest {
         .thenReturn(BinaryData.fromBytes(existingContent));
 
     assertThatThrownBy(() -> store.upload("CF123", "IUV456", content))
-        .isInstanceOf(PartnerValidationException.class);
+        .isSameAs(ex);
 
     verify(blobClient).downloadContent();
   }
