@@ -12,6 +12,8 @@ import com.azure.storage.blob.models.BlobStorageException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.gov.pagopa.backfill.model.BackfillCheckpoint;
+import it.gov.pagopa.backfill.model.BackfillMetrics;
+import it.gov.pagopa.backfill.model.BackfillMetricsReport;
 import it.gov.pagopa.backfill.model.BackfillSizeStats;
 import it.gov.pagopa.backfill.model.BackfillStatus;
 import it.gov.pagopa.backfill.model.MigrationResult;
@@ -21,9 +23,11 @@ import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -51,25 +55,37 @@ public class ReceiptBackfillService {
   @Value("${receipts.backfill.test.stop-after-entities:0}")
   private int stopAfterEntities;
 
+  private final BackfillMetrics backfillMetrics = new BackfillMetrics();
+
+  private final BlobBackfillMetricsStore metricsStore;
+
+
   public ReceiptBackfillService(
       TableClient tableClient,
       ReceiptBlobStore receiptBlobStore,
       BackfillCheckpointStore checkpointStore,
-      BackfillAnomalyStore anomalyStore) {
+      BackfillAnomalyStore anomalyStore,
+      BlobBackfillMetricsStore metricsStore) {
 
     this.tableClient = tableClient;
     this.receiptBlobStore = receiptBlobStore;
     this.checkpointStore = checkpointStore;
     this.anomalyStore = anomalyStore;
+    this.metricsStore = metricsStore;
   }
 
   public MigrationResult migrateOne(TableEntity entity) {
 
+    long migrationStart = System.nanoTime();
+
     String organizationFiscalCode = entity.getPartitionKey();
     String iuv = entity.getRowKey();
 
-    Object documentProperty = entity.getProperty(DOCUMENT_PROPERTY);
-    Object contentHashProperty = entity.getProperty(CONTENT_HASH_PROPERTY);
+    Object documentProperty =
+        entity.getProperty(DOCUMENT_PROPERTY);
+
+    Object contentHashProperty =
+        entity.getProperty(CONTENT_HASH_PROPERTY);
 
     if (documentProperty == null && contentHashProperty != null) {
       log.debug(
@@ -91,43 +107,29 @@ public class ReceiptBackfillService {
     }
 
     byte[] document =
-        documentProperty.toString().getBytes(StandardCharsets.UTF_8);
+        documentProperty
+            .toString()
+            .getBytes(StandardCharsets.UTF_8);
 
-    String expectedHash = ReceiptPayloadReader.sha256Hex(document);
+    String expectedHash =
+        ReceiptPayloadReader.sha256Hex(document);
 
     try {
 
       boolean blobAlreadyExists =
           uploadReceiptBlob(organizationFiscalCode, iuv, document);
 
-      if (blobAlreadyExists) {
-
-        byte[] storedDocument =
-            receiptBlobStore.download(organizationFiscalCode, iuv);
-
-        String actualHash =
-            ReceiptPayloadReader.sha256Hex(storedDocument);
-
-        if (!expectedHash.equals(actualHash)) {
-          log.error(
-              "Receipt Blob hash mismatch. " + RECEIPT_LOG_CONTEXT,
-              organizationFiscalCode,
-              iuv);
-
-          return MigrationResult.HASH_MISMATCH;
-        }
+      if (blobAlreadyExists && !verifyExistingBlob(organizationFiscalCode, iuv, expectedHash)) {
+        return MigrationResult.HASH_MISMATCH;
       }
 
       entity.getProperties().remove(DOCUMENT_PROPERTY);
 
-      entity.addProperty(CONTENT_HASH_PROPERTY, expectedHash);
+      entity.addProperty(
+          CONTENT_HASH_PROPERTY,
+          expectedHash);
 
-      tableClient.updateEntityWithResponse(
-          entity,
-          TableEntityUpdateMode.REPLACE,
-          true,
-          null,
-          null);
+      updateReceiptEntity(entity);
 
       log.info(
           "Receipt migrated successfully. " + RECEIPT_LOG_CONTEXT,
@@ -167,198 +169,338 @@ public class ReceiptBackfillService {
           e);
 
       return MigrationResult.RETRYABLE_ERROR;
+    } finally {
+
+      backfillMetrics.recordMigrationDuration(
+          System.nanoTime() - migrationStart);
     }
   }
 
   private boolean uploadReceiptBlob(
       String organizationFiscalCode, String iuv, byte[] document) {
-
+    long uploadStart = System.nanoTime();
     try {
-      receiptBlobStore.upload(
-          organizationFiscalCode, iuv, document, false);
-
+      receiptBlobStore.upload(organizationFiscalCode, iuv, document, false);
       return false;
-
     } catch (BlobStorageException e) {
       if (e.getStatusCode() != 409
           || e.getErrorCode() != BlobErrorCode.BLOB_ALREADY_EXISTS) {
         throw e;
       }
-
-      log.warn(
-          "Receipt Blob already exists, verifying content. "
-          + RECEIPT_LOG_CONTEXT,
-          organizationFiscalCode,
-          iuv);
-
+      log.warn("Receipt Blob already exists, verifying content. " + RECEIPT_LOG_CONTEXT,
+          organizationFiscalCode, iuv);
       return true;
+    } finally {
+      backfillMetrics.recordBlobUpload(System.nanoTime() - uploadStart);
     }
   }
 
+  private boolean verifyExistingBlob(
+      String organizationFiscalCode, String iuv, String expectedHash) {
+    long downloadStart = System.nanoTime();
+    byte[] storedDocument;
+    try {
+      storedDocument = receiptBlobStore.download(organizationFiscalCode, iuv);
+    } finally {
+      backfillMetrics.recordBlobDownload(System.nanoTime() - downloadStart);
+    }
+    String actualHash = ReceiptPayloadReader.sha256Hex(storedDocument);
+    if (!expectedHash.equals(actualHash)) {
+      log.error("Receipt Blob hash mismatch. " + RECEIPT_LOG_CONTEXT,
+          organizationFiscalCode, iuv);
+      return false;
+    }
+    return true;
+  }
+
+  private void updateReceiptEntity(TableEntity entity) {
+    long tableUpdateStart = System.nanoTime();
+    try {
+      tableClient.updateEntityWithResponse(entity, TableEntityUpdateMode.REPLACE, true, null, null);
+    } finally {
+      backfillMetrics.recordTableUpdate(System.nanoTime() - tableUpdateStart);
+    }
+  }
 
   public MigrationSummary migrateAll(boolean dryRun) {
-    log.info(
-        "Starting receipt backfill. dryRun={}",
-        dryRun);
 
-    Optional<BackfillCheckpoint> existingCheckpoint =
-        checkpointStore.load(dryRun);
+    String executionId = OffsetDateTime.now(ZoneOffset.UTC)
+                             .format(DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'"))
+                         + "-" + UUID.randomUUID();
 
-    validateDryRunCheckpoint(dryRun, existingCheckpoint.orElse(null));
+    long executionStart = System.nanoTime();
 
-    if (existingCheckpoint.isPresent()
-        && existingCheckpoint.get().getStatus()
-           == BackfillStatus.COMPLETED) {
+    MigrationSummary executionSummary = new MigrationSummary();
+    MigrationSummary summary = null;
 
+    String executionStatus = "FAILED";
+    try {
       log.info(
-          "Receipt backfill already completed. dryRun={}",
+          "Starting receipt backfill. dryRun={}",
           dryRun);
 
-      return new MigrationSummary(
-          existingCheckpoint.get());
-    }
+      Optional<BackfillCheckpoint> existingCheckpoint =
+          checkpointStore.load(dryRun);
 
-    MigrationSummary summary =
-        existingCheckpoint
-            .map(MigrationSummary::new)
-            .orElseGet(MigrationSummary::new);
+      validateDryRunCheckpoint(dryRun, existingCheckpoint.orElse(null));
 
-    String continuationToken =
-        existingCheckpoint
-            .map(BackfillCheckpoint::getContinuationToken)
-            .orElse(null);
-
-    if (continuationToken != null) {
-      log.info(
-          "Resuming receipt backfill from checkpoint. "
-              + "continuationToken={}, summary={}",
-          continuationToken,
-          summary);
-    }
-
-    PagedIterable<TableEntity> entities =
-        tableClient.listEntities(
-            new ListEntitiesOptions(),
-            null,
-            null);
-
-    Iterable<PagedResponse<TableEntity>> pages =
-        continuationToken == null
-            ? entities.iterableByPage()
-            : entities.iterableByPage(continuationToken);
-
-    Map<String, BackfillSizeStats> statsByCf =
-        dryRun
-            ? existingCheckpoint
-            .map(BackfillCheckpoint::getStatsByCf)
-            .map(this::copySizeStats)
-            .orElseGet(LinkedHashMap::new)
-            : new LinkedHashMap<>();
-
-    int processedPages = 0;
-
-    for (PagedResponse<TableEntity> page : pages) {
-
-      MigrationSummary pageSummary = processPage(page, dryRun, statsByCf);
-
-      summary.add(pageSummary);
-
-      String nextContinuationToken =
-          page.getContinuationToken();
-
-      BackfillStatus status =
-          nextContinuationToken == null
-              ? BackfillStatus.COMPLETED
-              : BackfillStatus.IN_PROGRESS;
-
-      BackfillCheckpoint checkpoint =
-          BackfillCheckpoint.builder()
-              .continuationToken(nextContinuationToken)
-              .scanned(summary.getScanned())
-              .migrated(summary.getMigrated())
-              .alreadyMigrated(summary.getAlreadyMigrated())
-              .inconsistent(summary.getInconsistent())
-              .hashMismatch(summary.getHashMismatch())
-              .failed(summary.getFailed())
-              .status(status)
-              .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
-              .statsByCf(dryRun ? copySizeStats(statsByCf) : null)
-              .build();
-
-      checkpointStore.save(
-          checkpoint,
-          dryRun);
-
-      log.info(
-          "Receipt backfill page completed. "
-              + "continuationToken={}, status={}, summary={}",
-          nextContinuationToken,
-          status,
-          summary);
-
-      processedPages++;
-
-      if (dryRun
-          && stopAfterPages > 0
-          && processedPages >= stopAfterPages
-          && status == BackfillStatus.IN_PROGRESS) {
-
-        log.warn(
-            "[DRY-RUN TEST] Simulated interruption after {} pages. "
-            + "Checkpoint saved. continuationToken={}, summary={}",
-            processedPages,
-            nextContinuationToken,
-            summary);
-
-        throw new IllegalStateException(
-            "Simulated dry-run interruption after "
-            + processedPages + " pages");
-      }
-    }
-
-    log.info(
-        "Receipt backfill completed. dryRun={}, summary={}",
-        dryRun,
-        summary);
-
-    if (dryRun) {
-      BackfillSizeStats total = new BackfillSizeStats();
-
-      statsByCf.forEach((cf, stats) -> {
-        total.merge(stats);
+      if (existingCheckpoint.isPresent()
+          && existingCheckpoint.get().getStatus()
+             == BackfillStatus.COMPLETED) {
 
         log.info(
-            "[DRY-RUN SIZE] CF={}, entities={}, toMigrate={}, "
-            + "currentBytes={}, xmlBytes={}, projectedBytes={}, "
-            + "savedBytes={}, reduction={}%",
-            cf,
-            stats.getEntityCount(),
-            stats.getReceiptsToMigrate(),
-            stats.getCurrentBytes(),
-            stats.getXmlBytes(),
-            stats.getProjectedBytes(),
-            stats.getSavedBytes(),
-            String.format(java.util.Locale.ROOT,
-                "%.2f", stats.getReductionPercentage()));
-      });
+            "Receipt backfill already completed. dryRun={}",
+            dryRun);
+
+        summary = new MigrationSummary(existingCheckpoint.get());
+        executionStatus = "ALREADY_COMPLETED";
+
+        return summary;
+      }
+
+      summary =
+          existingCheckpoint
+              .map(MigrationSummary::new)
+              .orElseGet(MigrationSummary::new);
+
+      String continuationToken =
+          existingCheckpoint
+              .map(BackfillCheckpoint::getContinuationToken)
+              .orElse(null);
+
+      if (continuationToken != null) {
+        log.info(
+            "Resuming receipt backfill from checkpoint. "
+            + "continuationToken={}, summary={}",
+            continuationToken,
+            summary);
+      }
+
+      PagedIterable<TableEntity> entities =
+          tableClient.listEntities(
+              new ListEntitiesOptions(),
+              null,
+              null);
+
+      Iterable<PagedResponse<TableEntity>> pages =
+          continuationToken == null
+              ? entities.iterableByPage()
+              : entities.iterableByPage(continuationToken);
+
+      Map<String, BackfillSizeStats> statsByCf =
+          dryRun
+              ? existingCheckpoint
+              .map(BackfillCheckpoint::getStatsByCf)
+              .map(this::copySizeStats)
+              .orElseGet(LinkedHashMap::new)
+              : new LinkedHashMap<>();
+
+      int processedPages = 0;
+
+      for (PagedResponse<TableEntity> page : pages) {
+
+        MigrationSummary pageSummary = processPage(page, dryRun, statsByCf);
+
+        summary.add(pageSummary);
+
+        executionSummary.add(pageSummary);
+
+        String nextContinuationToken =
+            page.getContinuationToken();
+
+        BackfillStatus status =
+            nextContinuationToken == null
+                ? BackfillStatus.COMPLETED
+                : BackfillStatus.IN_PROGRESS;
+
+        BackfillCheckpoint checkpoint =
+            BackfillCheckpoint.builder()
+                .continuationToken(nextContinuationToken)
+                .scanned(summary.getScanned())
+                .migrated(summary.getMigrated())
+                .alreadyMigrated(summary.getAlreadyMigrated())
+                .inconsistent(summary.getInconsistent())
+                .hashMismatch(summary.getHashMismatch())
+                .failed(summary.getFailed())
+                .status(status)
+                .updatedAt(OffsetDateTime.now(ZoneOffset.UTC))
+                .statsByCf(dryRun ? copySizeStats(statsByCf) : null)
+                .build();
+
+        checkpointStore.save(
+            checkpoint,
+            dryRun);
+
+        log.info(
+            "Receipt backfill page completed. "
+            + "continuationToken={}, status={}, summary={}",
+            nextContinuationToken,
+            status,
+            summary);
+
+        processedPages++;
+
+        if (dryRun
+            && stopAfterPages > 0
+            && processedPages >= stopAfterPages
+            && status == BackfillStatus.IN_PROGRESS) {
+
+          log.warn(
+              "[DRY-RUN TEST] Simulated interruption after {} pages. "
+              + "Checkpoint saved. continuationToken={}, summary={}",
+              processedPages,
+              nextContinuationToken,
+              summary);
+
+          throw new IllegalStateException(
+              "Simulated dry-run interruption after "
+              + processedPages + " pages");
+        }
+      }
 
       log.info(
-          "[DRY-RUN SIZE TOTAL] entities={}, toMigrate={}, "
-          + "currentBytes={}, xmlBytes={}, projectedBytes={}, "
-          + "savedBytes={}, reduction={}%",
-          total.getEntityCount(),
-          total.getReceiptsToMigrate(),
-          total.getCurrentBytes(),
-          total.getXmlBytes(),
-          total.getProjectedBytes(),
-          total.getSavedBytes(),
-          String.format(java.util.Locale.ROOT,
-              "%.2f", total.getReductionPercentage()));
+          "Receipt backfill completed. dryRun={}, summary={}",
+          dryRun,
+          summary);
+
+      if (dryRun) {
+        BackfillSizeStats total = new BackfillSizeStats();
+
+        statsByCf.forEach((cf, stats) -> {
+          total.merge(stats);
+
+          log.info(
+              "[DRY-RUN SIZE] CF={}, entities={}, toMigrate={}, "
+              + "currentBytes={}, xmlBytes={}, projectedBytes={}, "
+              + "savedBytes={}, reduction={}%",
+              cf,
+              stats.getEntityCount(),
+              stats.getReceiptsToMigrate(),
+              stats.getCurrentBytes(),
+              stats.getXmlBytes(),
+              stats.getProjectedBytes(),
+              stats.getSavedBytes(),
+              String.format(java.util.Locale.ROOT,
+                  "%.2f", stats.getReductionPercentage()));
+        });
+
+        log.info(
+            "[DRY-RUN SIZE TOTAL] entities={}, toMigrate={}, "
+            + "currentBytes={}, xmlBytes={}, projectedBytes={}, "
+            + "savedBytes={}, reduction={}%",
+            total.getEntityCount(),
+            total.getReceiptsToMigrate(),
+            total.getCurrentBytes(),
+            total.getXmlBytes(),
+            total.getProjectedBytes(),
+            total.getSavedBytes(),
+            String.format(java.util.Locale.ROOT,
+                "%.2f", total.getReductionPercentage()));
+      }
+      executionStatus = "COMPLETED";
+      return summary;
+    } finally {
+
+      double durationSeconds =
+          (System.nanoTime() - executionStart)
+          / 1_000_000_000.0;
+
+      saveExecutionMetrics(
+          executionId,
+          dryRun,
+          executionStatus,
+          summary,
+          executionSummary,
+          durationSeconds);
     }
-    return summary;
   }
 
-  private MigrationSummary  processPage(
+
+  private void saveExecutionMetrics(
+      String executionId,
+      boolean dryRun,
+      String status,
+      MigrationSummary summary,
+      MigrationSummary executionSummary,
+      double durationSeconds) {
+
+    try {
+      long scanned = summary != null
+          ? summary.getScanned() : 0;
+
+      long migrated = summary != null
+          ? summary.getMigrated() : 0;
+
+      long executionScanned = executionSummary.getScanned();
+      long executionMigrated = executionSummary.getMigrated();
+
+      double scanRate = durationSeconds > 0
+          ? executionScanned / durationSeconds : 0;
+
+      double migrationRate = durationSeconds > 0
+          ? executionMigrated / durationSeconds : 0;
+
+      Double estimatedProductionHours =
+          !dryRun && migrationRate > 0
+              ? 12_200_000.0 / migrationRate / 3600.0
+              : null;
+
+      BackfillMetricsReport report =
+          BackfillMetricsReport.builder()
+              .executionId(executionId)
+              .dryRun(dryRun)
+              .status(status)
+              .scanned(scanned)
+              .migrated(migrated)
+              .alreadyMigrated(summary != null
+                  ? summary.getAlreadyMigrated() : 0)
+              .inconsistent(summary != null
+                  ? summary.getInconsistent() : 0)
+              .hashMismatch(summary != null
+                  ? summary.getHashMismatch() : 0)
+              .failed(summary != null
+                  ? summary.getFailed() : 0)
+              .executionScanned(executionScanned)
+              .executionMigrated(executionMigrated)
+              .durationSeconds(durationSeconds)
+              .scanRate(scanRate)
+              .migrationRate(migrationRate)
+              .blobUploadAvgMs(
+                  backfillMetrics.getAverageUploadMs())
+              .blobDownloadAvgMs(
+                  backfillMetrics.getAverageDownloadMs())
+              .tableUpdateAvgMs(
+                  backfillMetrics.getAverageTableUpdateMs())
+              .migrationAvgMs(
+                  backfillMetrics.getAverageMigrationMs())
+              .estimatedProductionHours(
+                  estimatedProductionHours)
+              .build();
+
+      metricsStore.save(executionId, dryRun, report);
+
+      log.info(
+          "[BACKFILL METRICS] executionId={}, status={}, "
+          + "durationSeconds={}, executionScanned={}, "
+          + "executionMigrated={}, migrationRate={}",
+          executionId,
+          status,
+          durationSeconds,
+          executionScanned,
+          executionMigrated,
+          migrationRate);
+
+    } catch (Exception e) {
+      log.error(
+          "Failed to persist backfill metrics. executionId={}",
+          executionId,
+          e);
+    }
+  }
+
+
+
+  private MigrationSummary processPage(
       PagedResponse<TableEntity> page,
       boolean dryRun,
       Map<String, BackfillSizeStats> statsByCf) {
@@ -388,7 +530,8 @@ public class ReceiptBackfillService {
             dryRun);
 
         log.warn(
-            "Inconsistent receipt persisted. " + RECEIPT_LOG_CONTEXT,
+            "Inconsistent receipt persisted. "
+            + RECEIPT_LOG_CONTEXT,
             entity.getPartitionKey(),
             entity.getRowKey());
       }
@@ -495,23 +638,17 @@ public class ReceiptBackfillService {
     stats.add(currentSize, projectedSize, document.length, true);
   }
 
-  private Map<String, BackfillSizeStats> copySizeStats(
-      Map<String, BackfillSizeStats> source) {
-
+  private Map<String, BackfillSizeStats> copySizeStats(Map<String, BackfillSizeStats> source) {
     Map<String, BackfillSizeStats> copy = new LinkedHashMap<>();
-
     source.forEach((cf, stats) -> {
       BackfillSizeStats snapshot = new BackfillSizeStats();
       snapshot.merge(stats);
       copy.put(cf, snapshot);
     });
-
     return copy;
   }
 
-  private void validateDryRunCheckpoint(
-      boolean dryRun, BackfillCheckpoint checkpoint) {
-
+  private void validateDryRunCheckpoint(boolean dryRun, BackfillCheckpoint checkpoint) {
     if (dryRun
         && checkpoint != null
         && checkpoint.getStatus() != BackfillStatus.COMPLETED
