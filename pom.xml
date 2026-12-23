@@ -13,7 +13,7 @@
 
     <groupId>it.gov.pagopa</groupId>
     <artifactId>payments</artifactId>
-    <version>0.13.12</version>
+    <version>0.13.29-PIDM-2658-receipts-migration-cleanup</version>
     <name>Payments</name>
     <description>Payments</description>
 
