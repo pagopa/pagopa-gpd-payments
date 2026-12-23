@@ -49,7 +49,6 @@ import it.gov.pagopa.payments.model.partner.PaVerifyPaymentNoticeReq;
 import it.gov.pagopa.payments.model.partner.PaVerifyPaymentNoticeRes;
 import it.gov.pagopa.payments.model.partner.StAmountOption;
 import it.gov.pagopa.payments.model.partner.StOutcome;
-import it.gov.pagopa.payments.model.spontaneous.PaymentPositionModel;
 import it.gov.pagopa.payments.client.GpdClient;
 import it.gov.pagopa.payments.config.VerticalServicesConfig;
 import it.gov.pagopa.payments.utils.AzuriteStorageUtil;
@@ -64,8 +63,6 @@ import javax.xml.datatype.DatatypeConfigurationException;
 import javax.xml.datatype.DatatypeConstants;
 import javax.xml.datatype.DatatypeFactory;
 import javax.xml.datatype.XMLGregorianCalendar;
-import javax.xml.parsers.ParserConfigurationException;
-import javax.xml.stream.XMLStreamException;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.ClassRule;
 import org.junit.jupiter.api.Assertions;
@@ -92,9 +89,7 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
-import org.xml.sax.SAXException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-
 import com.azure.core.util.Context;
 import com.azure.data.tables.models.TableEntity;
 import com.azure.data.tables.models.TableServiceException;
@@ -906,7 +901,7 @@ class PartnerServiceTest {
 
   @Test
   void shouldQueueReceiptWhenTableLookupFailsDuringGpdConflict()
-      throws DatatypeConfigurationException, IOException {
+      throws DatatypeConfigurationException {
 
     PaSendRTReq request = PaSendRTReqMock.getMock("11111111112222291");
 
