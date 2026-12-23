@@ -25,6 +25,7 @@ import com.azure.data.tables.models.ListEntitiesOptions;
 import com.azure.data.tables.models.TableEntity;
 import com.azure.data.tables.models.TableEntityUpdateMode;
 import it.gov.pagopa.backfill.model.BackfillCheckpoint;
+import it.gov.pagopa.backfill.model.BackfillSizeStats;
 import it.gov.pagopa.backfill.model.BackfillStatus;
 import it.gov.pagopa.backfill.model.MigrationResult;
 import it.gov.pagopa.backfill.model.MigrationSummary;
@@ -33,6 +34,7 @@ import it.gov.pagopa.payments.service.ReceiptPayloadReader;
 import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1091,6 +1093,132 @@ class ReceiptBackfillServiceTest {
 
     verify(receiptBlobStore, never())
         .download(anyString(), anyString());
+  }
+
+  @Test
+  void shouldResumeDryRunWithSizeStatsFromCheckpoint() {
+
+    BackfillSizeStats previousStats = new BackfillSizeStats();
+    previousStats.add(1000, 400, 600, true);
+
+    BackfillCheckpoint checkpoint =
+        new BackfillCheckpoint(
+            "token-page-2",
+            1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            BackfillStatus.IN_PROGRESS,
+            OffsetDateTime.now(),
+            Map.of(ORGANIZATION_CF, previousStats));
+
+    TableEntity entity =
+        new TableEntity(ORGANIZATION_CF, IUV)
+            .addProperty("document", DOCUMENT);
+
+    PagedIterable<TableEntity> pagedIterable =
+        mock(PagedIterable.class);
+
+    PagedResponse<TableEntity> page =
+        mock(PagedResponse.class);
+
+    when(checkpointStore.load(true))
+        .thenReturn(Optional.of(checkpoint));
+
+    when(tableClient.listEntities(
+        any(ListEntitiesOptions.class),
+        isNull(),
+        isNull()))
+        .thenReturn(pagedIterable);
+
+    when(pagedIterable.iterableByPage("token-page-2"))
+        .thenReturn(List.of(page));
+
+    when(page.getValue())
+        .thenReturn(List.of(entity));
+
+    when(page.getContinuationToken())
+        .thenReturn(null);
+
+    MigrationSummary summary =
+        receiptBackfillService.migrateAll(true);
+
+    assertEquals(2, summary.getScanned());
+    assertEquals(2, summary.getMigrated());
+
+    ArgumentCaptor<BackfillCheckpoint> captor =
+        ArgumentCaptor.forClass(BackfillCheckpoint.class);
+
+    verify(checkpointStore)
+        .save(captor.capture(), eq(true));
+
+    BackfillCheckpoint savedCheckpoint = captor.getValue();
+
+    assertEquals(
+        BackfillStatus.COMPLETED,
+        savedCheckpoint.getStatus());
+
+    assertNull(savedCheckpoint.getContinuationToken());
+
+    BackfillSizeStats savedStats =
+        savedCheckpoint.getStatsByCf().get(ORGANIZATION_CF);
+
+    assertNotNull(savedStats);
+    assertEquals(2, savedStats.getEntityCount());
+    assertEquals(2, savedStats.getReceiptsToMigrate());
+
+    assertEquals(
+        600 + DOCUMENT.getBytes(StandardCharsets.UTF_8).length,
+        savedStats.getXmlBytes());
+
+    // The original checkpoint must remain unchanged.
+    assertEquals(1, previousStats.getEntityCount());
+    assertEquals(1000, previousStats.getCurrentBytes());
+    assertEquals(400, previousStats.getProjectedBytes());
+    assertEquals(600, previousStats.getXmlBytes());
+    assertEquals(1, previousStats.getReceiptsToMigrate());
+
+    verify(pagedIterable)
+        .iterableByPage("token-page-2");
+
+    verifyNoInteractions(receiptBlobStore);
+  }
+
+  @Test
+  void shouldRejectLegacyDryRunCheckpointWithoutSizeStats() {
+
+    BackfillCheckpoint checkpoint =
+        new BackfillCheckpoint(
+            "token-page-2",
+            100,
+            100,
+            0,
+            0,
+            0,
+            0,
+            BackfillStatus.IN_PROGRESS,
+            OffsetDateTime.now());
+
+    when(checkpointStore.load(true))
+        .thenReturn(Optional.of(checkpoint));
+
+    IllegalStateException exception =
+        assertThrows(
+            IllegalStateException.class,
+            () -> receiptBackfillService.migrateAll(true));
+
+    assertEquals(
+        "Existing dry-run checkpoint does not contain size statistics. "
+        + "A new dry-run is required to calculate complete size totals.",
+        exception.getMessage());
+
+    verifyNoInteractions(tableClient);
+    verifyNoInteractions(receiptBlobStore);
+
+    verify(checkpointStore, never())
+        .save(any(BackfillCheckpoint.class), anyBoolean());
   }
 
   private void mockBlobAlreadyExists(String cf, String iuv) {

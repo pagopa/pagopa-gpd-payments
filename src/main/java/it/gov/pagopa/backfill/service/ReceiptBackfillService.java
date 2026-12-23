@@ -208,6 +208,16 @@ public class ReceiptBackfillService {
 
     Optional<BackfillCheckpoint> existingCheckpoint =
         checkpointStore.load(dryRun);
+    if (dryRun
+        && existingCheckpoint.isPresent()
+        && existingCheckpoint.get().getStatus() != BackfillStatus.COMPLETED
+        && existingCheckpoint.get().getScanned() > 0
+        && existingCheckpoint.get().getStatsByCf() == null) {
+
+      throw new IllegalStateException(
+          "Existing dry-run checkpoint does not contain size statistics. "
+          + "A new dry-run is required to calculate complete size totals.");
+    }
 
     if (existingCheckpoint.isPresent()
         && existingCheckpoint.get().getStatus()
@@ -250,7 +260,13 @@ public class ReceiptBackfillService {
             ? entities.iterableByPage()
             : entities.iterableByPage(continuationToken);
 
-    Map<String, BackfillSizeStats> statsByCf = new LinkedHashMap<>();
+    Map<String, BackfillSizeStats> statsByCf =
+        dryRun
+            ? existingCheckpoint
+            .map(BackfillCheckpoint::getStatsByCf)
+            .map(this::copySizeStats)
+            .orElseGet(LinkedHashMap::new)
+            : new LinkedHashMap<>();
 
     int processedPages = 0;
 
@@ -278,7 +294,8 @@ public class ReceiptBackfillService {
               summary.getHashMismatch(),
               summary.getFailed(),
               status,
-              OffsetDateTime.now());
+              OffsetDateTime.now(),
+              dryRun ? copySizeStats(statsByCf) : null);
 
       checkpointStore.save(
           checkpoint,
@@ -489,5 +506,19 @@ public class ReceiptBackfillService {
     long projectedSize = estimateEntitySize(projected);
 
     stats.add(currentSize, projectedSize, document.length, true);
+  }
+
+  private Map<String, BackfillSizeStats> copySizeStats(
+      Map<String, BackfillSizeStats> source) {
+
+    Map<String, BackfillSizeStats> copy = new LinkedHashMap<>();
+
+    source.forEach((cf, stats) -> {
+      BackfillSizeStats snapshot = new BackfillSizeStats();
+      snapshot.merge(stats);
+      copy.put(cf, snapshot);
+    });
+
+    return copy;
   }
 }

@@ -1,5 +1,7 @@
 package it.gov.pagopa.backfill.service;
 
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -16,13 +18,16 @@ import com.azure.storage.blob.models.BlobStorageException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import it.gov.pagopa.backfill.model.BackfillCheckpoint;
+import it.gov.pagopa.backfill.model.BackfillSizeStats;
 import it.gov.pagopa.backfill.model.BackfillStatus;
 import java.io.InputStream;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -242,6 +247,104 @@ class BlobBackfillCheckpointStoreTest {
 
     verify(blobClient)
         .deleteIfExists();
+  }
+  @Test
+  void shouldSaveAndLoadDryRunCheckpointWithSizeStats() throws Exception {
+
+    when(container.getBlobClient(
+        "backfill-checkpoints/dry-run/checkpoint.json"))
+        .thenReturn(blobClient);
+
+    BackfillSizeStats stats = new BackfillSizeStats();
+    stats.add(1000, 400, 600, true);
+    stats.add(200, 200, 0, false);
+
+    BackfillCheckpoint checkpoint =
+        new BackfillCheckpoint(
+            "token-page-2",
+            2,
+            1,
+            1,
+            0,
+            0,
+            0,
+            BackfillStatus.IN_PROGRESS,
+            OffsetDateTime.parse("2026-10-30T16:00:00Z"),
+            Map.of("80007580279", stats));
+
+    checkpointStore.save(checkpoint, true);
+
+    ArgumentCaptor<InputStream> contentCaptor =
+        ArgumentCaptor.forClass(InputStream.class);
+
+    verify(blobClient)
+        .upload(
+            contentCaptor.capture(),
+            anyLong(),
+            eq(true));
+
+    byte[] json = contentCaptor.getValue().readAllBytes();
+
+    when(blobClient.downloadContent())
+        .thenReturn(BinaryData.fromBytes(json));
+
+    BackfillCheckpoint restored =
+        checkpointStore.load(true).orElseThrow();
+
+    assertEquals("token-page-2", restored.getContinuationToken());
+    assertEquals(2, restored.getScanned());
+    assertEquals(BackfillStatus.IN_PROGRESS, restored.getStatus());
+
+    assertNotNull(restored.getStatsByCf());
+
+    BackfillSizeStats restoredStats =
+        restored.getStatsByCf().get("80007580279");
+
+    assertNotNull(restoredStats);
+
+    assertEquals(2, restoredStats.getEntityCount());
+    assertEquals(1200, restoredStats.getCurrentBytes());
+    assertEquals(600, restoredStats.getProjectedBytes());
+    assertEquals(600, restoredStats.getXmlBytes());
+    assertEquals(1, restoredStats.getReceiptsToMigrate());
+
+    assertEquals(600, restoredStats.getSavedBytes());
+    assertEquals(50.0, restoredStats.getReductionPercentage());
+  }
+
+  @Test
+  void shouldLoadLegacyCheckpointWithoutSizeStats() {
+
+    when(container.getBlobClient(
+        "backfill-checkpoints/dry-run/checkpoint.json"))
+        .thenReturn(blobClient);
+
+    String json = """
+      {
+        "continuationToken": "token-page-2",
+        "scanned": 100,
+        "migrated": 90,
+        "alreadyMigrated": 5,
+        "inconsistent": 2,
+        "hashMismatch": 1,
+        "failed": 2,
+        "status": "IN_PROGRESS",
+        "updatedAt": "2026-10-30T16:00:00Z"
+      }
+      """;
+
+    when(blobClient.downloadContent())
+        .thenReturn(BinaryData.fromString(json));
+
+    BackfillCheckpoint restored =
+        checkpointStore.load(true).orElseThrow();
+
+    assertEquals("token-page-2", restored.getContinuationToken());
+    assertEquals(100, restored.getScanned());
+    assertEquals(90, restored.getMigrated());
+    assertEquals(BackfillStatus.IN_PROGRESS, restored.getStatus());
+
+    assertNull(restored.getStatsByCf());
   }
 
   private BackfillCheckpoint createCheckpoint() {
