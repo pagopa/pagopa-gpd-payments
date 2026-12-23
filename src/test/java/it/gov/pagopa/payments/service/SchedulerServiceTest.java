@@ -59,9 +59,6 @@ import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 @SpringBootTest
 class SchedulerServiceTest {
 
-  @Autowired private SchedulerService schedulerService;
-
-
   @Mock private ObjectFactory factory;
 
   @Mock private GpdClient gpdClient;
