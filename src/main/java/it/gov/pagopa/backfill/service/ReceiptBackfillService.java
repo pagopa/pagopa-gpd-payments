@@ -186,7 +186,8 @@ public class ReceiptBackfillService {
       receiptBlobStore.upload(
           organizationFiscalCode,
           iuv,
-          document);
+          document,
+          false);
 
       return false;
 
@@ -212,6 +213,7 @@ public class ReceiptBackfillService {
           System.nanoTime() - uploadStart);
     }
   }
+
   private boolean verifyExistingBlob(
       String organizationFiscalCode,
       String iuv,

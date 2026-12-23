@@ -17,6 +17,7 @@ import it.gov.pagopa.payments.endpoints.validation.exceptions.PartnerValidationE
 import it.gov.pagopa.payments.entity.ReceiptEntity;
 import it.gov.pagopa.payments.exception.AppError;
 import it.gov.pagopa.payments.exception.AppException;
+import it.gov.pagopa.payments.mapper.ConvertReceiptEntityToTableEntity;
 import it.gov.pagopa.payments.mapper.ConvertTableEntityToReceiptEntity;
 import it.gov.pagopa.payments.model.*;
 import it.gov.pagopa.payments.model.client.cache.ConfigCacheData;
@@ -64,16 +65,6 @@ import org.springframework.web.client.RestTemplate;
 public class PartnerService {
 
   public static final String TEXT_XML_NODE = "#text";
-
-  public static final String DEBTOR_PROPERTY = "debtor";
-
-  public static final String DOCUMENT_PROPERTY = "document";
-
-  public static final String STATUS_PROPERTY = "status";
-
-  public static final String CONTENT_HASH_PROPERTY = "contentHash";
-
-  public static final String PAYMENT_DATE_PROPERTY = "paymentDate";
 
   public static final String IBAN_APPOGGIO_KEY = "IBANAPPOGGIO";
 
@@ -648,7 +639,9 @@ public class PartnerService {
         log.info("[saveReceipt] saving receipt on table storage [organizationFiscalCode={}, iuv={}]",
             receiptEntity.getOrganizationFiscalCode(),
             receiptEntity.getIuv());
-        TableEntity tableEntity = getTableEntity(receiptEntity);
+        TableEntity tableEntity =
+            ConvertReceiptEntityToTableEntity.convertReceiptToTableEntity(
+                receiptEntity);
         tableClient.createEntity(tableEntity);
       }
 
@@ -659,18 +652,6 @@ public class PartnerService {
       log.error(DBERROR, e);
       throw new AppException(AppError.DB_ERROR);
     }
-  }
-
-  private static TableEntity getTableEntity(ReceiptEntity receiptEntity) {
-    TableEntity tableEntity =
-        new TableEntity(receiptEntity.getOrganizationFiscalCode(), receiptEntity.getIuv());
-    Map<String, Object> properties = new HashMap<>();
-    properties.put(DEBTOR_PROPERTY, receiptEntity.getDebtor());
-    properties.put(DOCUMENT_PROPERTY, receiptEntity.getDocument());
-    properties.put(STATUS_PROPERTY, receiptEntity.getStatus());
-    properties.put(PAYMENT_DATE_PROPERTY, receiptEntity.getPaymentDateTime());
-    tableEntity.setProperties(properties);
-    return tableEntity;
   }
 
   private void saveReceiptWithBlob(ReceiptEntity receiptEntity) {
@@ -687,30 +668,10 @@ public class PartnerService {
         document);
 
     TableEntity tableEntity =
-        getBlobTableEntity(receiptEntity, contentHash);
+        ConvertReceiptEntityToTableEntity.convertReceiptToTableEntity(
+            receiptEntity, contentHash);
 
     tableClient.createEntity(tableEntity);
-  }
-
-  private static TableEntity getBlobTableEntity(
-      ReceiptEntity receiptEntity,
-      String contentHash) {
-
-    TableEntity tableEntity =
-        new TableEntity(
-            receiptEntity.getOrganizationFiscalCode(),
-            receiptEntity.getIuv());
-
-    Map<String, Object> properties = new HashMap<>();
-
-    properties.put(DEBTOR_PROPERTY, receiptEntity.getDebtor());
-    properties.put(CONTENT_HASH_PROPERTY, contentHash);
-    properties.put(STATUS_PROPERTY, receiptEntity.getStatus());
-    properties.put(PAYMENT_DATE_PROPERTY, receiptEntity.getPaymentDateTime());
-
-    tableEntity.setProperties(properties);
-
-    return tableEntity;
   }
 
   private ReceiptEntity getReceipt(String organizationFiscalCode, String iuv)
@@ -972,6 +933,27 @@ public class PartnerService {
           null,
           Context.NONE);
       throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
+    } catch (AppException e) {
+      if (e.getAppError() == AppError.DB_ERROR) {
+        log.error(
+            "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: DB exception [noticeNumber={}]",
+            noticeNumber,
+            e);
+
+        queueClient.sendMessageWithResponse(
+            receiptEntity.getDocument(),
+            Duration.ofSeconds(queueSendInvisibilityTime),
+            null,
+            null,
+            Context.NONE);
+      } else {
+        log.error(
+            "[getReceiptPaymentOption] PAA_SYSTEM_ERROR: Generic Error [noticeNumber={}]",
+            noticeNumber,
+            e);
+      }
+
+      throw new PartnerValidationException(PaaErrorEnum.PAA_SYSTEM_ERROR);
     } catch (PartnerValidationException e) {
       // { PAA_RECEIPT_DUPLICATA, PAA_PAGAMENTO_SCONOSCIUTO }
       throw e;
@@ -1036,10 +1018,12 @@ public class PartnerService {
           // the receipt will be saved in the storage with the PAID status.
           this.saveReceipt(receiptEntity);
         }
+      } catch (BlobStorageException | StorageException | AppException ex) {
+        throw ex;
       } catch (Exception ex) {
         log.error(
             "[getReceiptPaymentOption] GPD Generic Error [noticeNumber={}] during receipt status"
-                + " save",
+            + " save",
             noticeNumber,
             ex);
       }

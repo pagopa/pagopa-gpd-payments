@@ -94,7 +94,7 @@ class ReceiptBackfillServiceTest {
     assertEquals(MigrationResult.MIGRATED, result);
 
     verify(receiptBlobStore)
-        .upload(ORGANIZATION_CF, IUV, document);
+        .upload(ORGANIZATION_CF, IUV, document, false);
 
     verify(receiptBlobStore, never())
         .download(anyString(), anyString());
@@ -176,7 +176,7 @@ class ReceiptBackfillServiceTest {
     assertEquals(MigrationResult.MIGRATED, result);
 
     verify(receiptBlobStore)
-        .upload(ORGANIZATION_CF, IUV, document);
+        .upload(ORGANIZATION_CF, IUV, document, false);
 
     verify(receiptBlobStore)
         .download(ORGANIZATION_CF, IUV);
@@ -226,7 +226,8 @@ class ReceiptBackfillServiceTest {
         .upload(
             ORGANIZATION_CF,
             IUV,
-            document);
+            document,
+            false);
 
     verify(tableClient, never())
         .updateEntityWithResponse(
@@ -252,7 +253,7 @@ class ReceiptBackfillServiceTest {
 
     doThrow(new RuntimeException("Blob upload error"))
         .when(receiptBlobStore)
-        .upload(any(), any(), any());
+        .upload(any(), any(), any(), eq(false));
 
     MigrationResult result =
         receiptBackfillService.migrateOne(entity);
@@ -303,7 +304,8 @@ class ReceiptBackfillServiceTest {
         .upload(
             ORGANIZATION_CF,
             IUV,
-            document);
+            document,
+            false);
 
     verify(receiptBlobStore, never())
         .download(anyString(), anyString());
@@ -373,13 +375,15 @@ class ReceiptBackfillServiceTest {
         .upload(
             organizationCf1,
             "IUV001",
-            document1);
+            document1,
+            false);
 
     verify(receiptBlobStore)
         .upload(
             organizationCf2,
             "IUV002",
-            document2);
+            document2,
+            false);
 
     verify(tableClient, times(2))
         .updateEntityWithResponse(
@@ -560,13 +564,15 @@ class ReceiptBackfillServiceTest {
         .upload(
             "CF001",
             "IUV001",
-            document1);
+            document1,
+            false);
 
     verify(receiptBlobStore)
         .upload(
             "CF002",
             "IUV002",
-            document2);
+            document2,
+            false);
 
     verify(checkpointStore, times(2))
         .save(
@@ -723,7 +729,7 @@ class ReceiptBackfillServiceTest {
 
     doThrow(new RuntimeException("Blob error"))
         .when(receiptBlobStore)
-        .upload(any(), any(), any());
+        .upload(any(), any(), any(), eq(false));
 
     assertThrows(
         IllegalStateException.class,
@@ -1047,7 +1053,8 @@ class ReceiptBackfillServiceTest {
         .upload(
             eq(cf),
             eq("IUV001"),
-            aryEq(documentBytes));
+            aryEq(documentBytes),
+            eq(false));
 
     // THEN - Verify no Blob download after successful upload
     verify(receiptBlobStore, never())
@@ -1101,7 +1108,7 @@ class ReceiptBackfillServiceTest {
 
     // No upload for already migrated or inconsistent receipts
     verify(receiptBlobStore, times(1))
-        .upload(anyString(), anyString(), any(byte[].class));
+        .upload(anyString(), anyString(), any(byte[].class), eq(false));
 
     verify(receiptBlobStore, never())
         .download(anyString(), anyString());
@@ -1206,7 +1213,8 @@ class ReceiptBackfillServiceTest {
         .upload(
             eq("CF001"),
             eq("IUV001"),
-            any(byte[].class));
+            any(byte[].class),
+            eq(false));
 
     verify(tableClient)
         .updateEntityWithResponse(
@@ -1394,7 +1402,7 @@ class ReceiptBackfillServiceTest {
 
     doThrow(exception)
         .when(receiptBlobStore)
-        .upload(eq(cf), eq(iuv), any(byte[].class));
+        .upload(eq(cf), eq(iuv), any(byte[].class), eq(false));
   }
 
 }
